@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#f7f5f0">
+  <meta name="description" content="BOOKLY — место, где книги становятся поводом для знакомства.">
+  <title>BOOKLY — книжный клуб твоего мира</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <section class="auth-screen" id="auth-screen" hidden>
+    <header class="auth-header">
+      <a class="auth-logo" href="#" aria-label="BOOKLY"><span>BOOKLY</span><i>.</i></a>
+      <span class="auth-header-note">КНИЖНОЕ СООБЩЕСТВО</span>
+    </header>
+    <div class="auth-layout">
+      <aside class="auth-editorial">
+        <p class="auth-overline">МЕСТО ДЛЯ ТВОИХ ИСТОРИЙ</p>
+        <p class="auth-manifesto">«Хорошая книга никогда не заканчивается последней страницей.»</p>
+        <div class="auth-editorial-rule"></div>
+        <p class="auth-editorial-caption">Здесь можно делиться впечатлениями, открывать новые книги и находить своих читателей.</p>
+        <span class="auth-edition">BOOKLY · ЧИТАЙ. ЧУВСТВУЙ. ДЕЛИСЬ.</span>
+      </aside>
+      <main class="auth-main">
+        <div class="auth-form-wrap">
+          <div class="auth-form-heading" id="register-heading">
+            <p class="auth-overline">РАДЫ ТЕБЯ ВИДЕТЬ</p>
+            <h1>Твоя история<br>начинается здесь</h1>
+            <p>Создай аккаунт — и собери свою книжную вселенную.</p>
+          </div>
+          <div class="auth-form-heading" id="login-heading" hidden>
+            <p class="auth-overline">СНОВА ДОМА</p>
+            <h1>Продолжим<br>с этой страницы</h1>
+            <p>Войди, чтобы вернуться к книгам и читателям.</p>
+          </div>
+          <form class="auth-form" id="register-form" novalidate>
+            <label class="auth-field" for="register-name"><span>Имя</span><input id="register-name" name="name" type="text" autocomplete="name" maxlength="60" placeholder="Как к тебе обращаться" required></label>
+            <label class="auth-field" for="register-email"><span>Email</span><input id="register-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@example.com" required></label>
+            <label class="auth-field" for="register-password"><span>Пароль</span><input id="register-password" name="password" type="password" autocomplete="new-password" minlength="8" placeholder="Не менее 8 символов" required></label>
+            <label class="auth-field" for="register-confirm"><span>Повтори пароль</span><input id="register-confirm" name="confirm" type="password" autocomplete="new-password" minlength="8" placeholder="Ещё раз пароль" required></label>
+            <p class="auth-error" id="register-error" role="alert" aria-live="polite"></p>
+            <button class="auth-submit" type="submit">Создать аккаунт <span>→</span></button>
+            <p class="auth-switch">Уже есть аккаунт? <button type="button" data-auth-mode="login">Войти</button></p>
+          </form>
+          <form class="auth-form" id="login-form" novalidate hidden>
+            <label class="auth-field" for="login-email"><span>Email</span><input id="login-email" name="email" type="email" autocomplete="email" maxlength="254" placeholder="name@example.com" required></label>
+            <label class="auth-field" for="login-password"><span>Пароль</span><input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
+            <p class="auth-error" id="login-error" role="alert" aria-live="polite"></p>
+            <button class="auth-submit" type="submit">Войти <span>→</span></button>
+            <p class="auth-switch">Впервые в BOOKLY? <button type="button" data-auth-mode="register">Создать аккаунт</button></p>
+          </form>
+          <p class="auth-demo-note">Демонстрационный режим · данные остаются в этом браузере. Не используй реальные пароли.</p>
+        </div>
+      </main>
+    </div>
+  </section>
+
+  <div class="app-shell" id="app-shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="#" data-page="feed" aria-label="BOOKLY — на главную">
+        <span class="brand-mark">b<span>.</span></span>
+        <span class="brand-name">bookly</span>
+      </a>
+      <div class="sidebar-label">МЕНЮ</div>
+      <nav class="main-nav" aria-label="Основная навигация">
+        <button class="nav-link active" data-page="feed"><span class="nav-icon">⌂</span><span>Лента</span></button>
+        <button class="nav-link" data-page="catalog"><span class="nav-icon">▤</span><span>Каталог книг</span></button>
+        <button class="nav-link" data-page="book"><span class="nav-icon">▧</span><span>Страница книги</span></button>
+        <button class="nav-link" data-page="shelves"><span class="nav-icon">▥</span><span>Мои полки</span><span class="nav-count" id="shelf-count">0</span></button>
+        <button class="nav-link" data-page="marathon"><span class="nav-icon">◷</span><span>Марафон</span></button>
+        <button class="nav-link" data-page="profile"><span class="nav-icon">○</span><span>Профиль</span></button>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="mini-goal">
+          <div class="mini-goal-top"><span>ЦЕЛЬ НА ГОД</span><span>✦</span></div>
+          <div class="mini-goal-number"><strong id="mini-read">0</strong><span> / </span><span id="mini-goal">24</span> книг</div>
+          <div class="mini-progress"><span id="mini-progress"></span></div>
+          <button class="text-action" data-page="marathon">Мой марафон <span>↗</span></button>
+        </div>
+        <button class="profile-shortcut" data-page="profile">
+          <span class="avatar avatar-small">А</span>
+          <span class="shortcut-copy"><strong id="sidebar-name">Александра</strong><small>Мой профиль</small></span>
+          <span class="more-dots">···</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="mobile-brand"><span class="brand-mark">b<span>.</span></span><span class="brand-name">bookly</span></div>
+        <div class="breadcrumb"><span>BOOKLY</span><b>/</b><strong id="current-breadcrumb">Лента</strong></div>
+        <div class="topbar-actions">
+          <button class="icon-button" id="header-search" aria-label="Найти книгу" title="Найти книгу">⌕</button>
+          <button class="icon-button ai-launcher" id="bookly-ai-open" aria-label="Открыть BOOKLY AI" title="BOOKLY AI"><span aria-hidden="true">✦</span><span class="ai-launcher-label">AI</span></button>
+          <button class="icon-button notification-button" id="notifications-button" aria-label="Уведомления" title="Уведомления">♧<i></i></button>
+          <button class="avatar avatar-small top-avatar" data-page="profile" aria-label="Открыть профиль">А</button>
+        </div>
+      </header>
+
+      <div class="content-wrap">
+        <section class="page active" id="page-feed">
+          <div class="welcome-row">
+            <div><p class="eyebrow" id="feed-date"></p><h1>Твоя книжная <em>вселенная.</em></h1><p class="lead">Вдохновение, мысли и люди, которые читают рядом.</p></div>
+            <button class="button button-dark" id="new-post-top"><span>＋</span> Новая запись</button>
+          </div>
+          <div class="feed-layout">
+            <div class="feed-column">
+              <div class="composer card">
+                <span class="avatar">А</span>
+                <button class="composer-prompt" id="composer-open">Чем запомнилась последняя книга?</button>
+                <button class="composer-add" id="composer-open-icon" aria-label="Добавить публикацию">＋</button>
+              </div>
+              <div class="feed-tabs"><button class="feed-tab active" data-feed-filter="all">Для тебя</button><button class="feed-tab" data-feed-filter="reviews">Рецензии</button><button class="feed-tab" data-feed-filter="quotes">Цитаты</button><span class="feed-sparkle">✳</span></div>
+              <div id="feed-list" class="feed-list"></div>
+            </div>
+            <aside class="feed-aside">
+              <div class="aside-card quote-of-day">
+                <div class="aside-heading"><span>ЦИТАТА ДНЯ</span><span class="tiny-spark">✳</span></div>
+                <div class="quote-mark">“</div>
+                <blockquote>Человек, который читает, проживает тысячу жизней. Тот, кто не читает, — только одну.</blockquote>
+                <p class="quote-credit">Джордж Р. Р. Мартин</p>
+                <button class="quote-save" id="save-quote">♡ <span>Сохранить цитату</span></button>
+              </div>
+              <div class="aside-card people-card">
+                <div class="aside-heading"><span>ЧИТАЮТ РЯДОМ</span><button class="plain-link" id="refresh-people">Обновить</button></div>
+                <div class="person-row"><span class="avatar avatar-lilac">М</span><div><strong>Мария Соколова</strong><small>Читает «Нормальные люди»</small></div><button class="follow-button" data-follow="Мария Соколова" aria-label="Подписаться на Марию Соколову">+</button></div>
+                <div class="person-row"><span class="avatar avatar-peach">И</span><div><strong>Илья Миронов</strong><small>Читает «Дюна»</small></div><button class="follow-button" data-follow="Илья Миронов" aria-label="Подписаться на Илью Миронова">+</button></div>
+                <div class="person-row"><span class="avatar avatar-sage">Л</span><div><strong>Лена Орлова</strong><small>Читает «Маленькая жизнь»</small></div><button class="follow-button" data-follow="Лена Орлова" aria-label="Подписаться на Лену Орлову">+</button></div>
+              </div>
+              <div class="aside-note"><span>✦</span> Хорошая книга — это разговор, который продолжается после последней страницы.</div>
+            </aside>
+          </div>
+        </section>
+
+        <section class="page" id="page-catalog">
+          <div class="section-heading">
+            <div><p class="eyebrow">ТВОЙ СЛЕДУЮЩИЙ МИР</p><h1>Книжный каталог</h1><p class="lead">Истории, которые стоит прожить.</p></div>
+            <span class="catalog-total"><strong id="catalog-total">0</strong> <span id="catalog-count-label">книг в каталоге</span></span>
+          </div>
+          <div class="catalog-mode-switch" role="tablist" aria-label="Режим каталога">
+            <button class="catalog-mode active" id="catalog-mode-books" role="tab" aria-selected="true" data-catalog-mode="books">Все книги</button>
+            <button class="catalog-mode" id="catalog-mode-authors" role="tab" aria-selected="false" data-catalog-mode="authors">Авторы</button>
+          </div>
+          <div class="catalog-tools card">
+            <label class="search-field" id="catalog-search-field"><span>⌕</span><input id="book-search" type="search" placeholder="Найти книгу или автора..." autocomplete="off"></label>
+            <div class="catalog-book-filters" id="catalog-book-filters">
+              <label class="select-field"><span>Жанр</span><select id="genre-filter"><option value="all">Все жанры</option></select></label>
+              <label class="select-field"><span>Сортировка</span><select id="sort-books"><option value="popular">По рейтингу</option><option value="title">По названию</option><option value="newest">Сначала новые</option></select></label>
+            </div>
+          </div>
+          <div id="catalog-books-view">
+            <div class="genre-pills" id="genre-pills"></div>
+            <div class="book-grid" id="book-grid"></div>
+            <div class="empty-state hidden" id="catalog-empty"><span>⌕</span><h3>Ничего не нашлось</h3><p>Попробуй изменить запрос или жанр.</p></div>
+          </div>
+          <div class="hidden" id="catalog-authors-view">
+            <p class="catalog-intro">Голоса, стили и миры, к которым возвращаются.</p>
+            <div class="author-grid" id="author-grid"></div>
+            <div class="empty-state hidden" id="authors-empty"><span>⌕</span><h3>Автор не найден</h3><p>Попробуй другое имя или название книги.</p></div>
+          </div>
+          <div class="hidden" id="catalog-detail-view"></div>
+        </section>
+
+        <section class="page" id="page-book">
+          <div class="book-detail-wrap" id="book-detail"></div>
+        </section>
+
+        <section class="page" id="page-shelves">
+          <div class="section-heading">
+            <div><p class="eyebrow">ТВОЯ ЛИЧНАЯ БИБЛИОТЕКА</p><h1>Книжные полки</h1><p class="lead">Каждая история найдёт своё место.</p></div>
+            <button class="button button-dark" id="browse-books"><span>＋</span> Добавить книгу</button>
+          </div>
+          <div class="shelf-tabs" id="shelf-tabs">
+            <button class="shelf-tab active" data-shelf="reading">Читаю <span>0</span></button>
+            <button class="shelf-tab" data-shelf="want">Хочу прочитать <span>0</span></button>
+            <button class="shelf-tab" data-shelf="read">Прочитано <span>0</span></button>
+          </div>
+          <div class="shelf-summary card"><span class="summary-icon">▥</span><span>В твоей библиотеке <strong id="shelf-total">0</strong> книг</span><span class="summary-dots">✳</span></div>
+          <div class="book-grid shelf-grid" id="shelf-grid"></div>
+          <div class="empty-state hidden" id="shelf-empty"><span>▤</span><h3>Полка пока свободна</h3><p>Выбери книгу из каталога, чтобы начать собирать свою коллекцию.</p><button class="button button-outline" id="empty-browse">Перейти в каталог</button></div>
+        </section>
+
+        <section class="page" id="page-marathon">
+          <div class="section-heading">
+            <div><p class="eyebrow">МАЛЕНЬКИЕ ШАГИ — БОЛЬШИЕ ИСТОРИИ</p><h1>Книжный марафон</h1><p class="lead">Пусть этот год будет наполнен хорошими историями.</p></div>
+            <span class="year-chip">✦ <span id="marathon-year">2026</span></span>
+          </div>
+          <div class="marathon-hero">
+            <div class="marathon-copy"><span class="marathon-kicker">ТВОЯ ЦЕЛЬ НА ГОД</span><div class="marathon-number"><strong id="marathon-read">0</strong><span> / </span><span id="marathon-goal">24</span></div><p>книг прочитано</p><div class="progress-track"><span id="marathon-progress"></span></div><div class="progress-meta"><span id="progress-percent">0% выполнено</span><span id="books-left">Ещё 24 книги — ты справишься!</span></div><button class="button button-light" id="edit-goal">Изменить цель <span>↗</span></button></div>
+            <div class="marathon-art" aria-hidden="true"><div class="sun-disc"></div><div class="book-stack stack-one"></div><div class="book-stack stack-two"></div><div class="book-stack stack-three"></div><div class="plant">✳</div><div class="art-caption">one page<br>at a time</div></div>
+          </div>
+          <div class="marathon-bottom">
+            <div class="card challenge-card"><div class="card-overline">ТВОЙ РИТМ <span>✦</span></div><h2>Чтение — это не гонка.</h2><p>Каждая законченная книга — маленькая победа. Добавляй книги в «Прочитано», и прогресс обновится сам.</p><button class="plain-link" data-page="shelves">Открыть полки <span>→</span></button></div>
+            <div class="card stats-card"><div class="card-overline">В ЭТОМ ГОДУ</div><div class="stat-line"><span>Прочитано книг</span><strong id="year-read-count">0</strong></div><div class="stat-line"><span>До цели осталось</span><strong id="year-left-count">24</strong></div><div class="stat-line"><span>Твоя цель</span><strong id="year-goal-count">24</strong></div></div>
+          </div>
+        </section>
+
+        <section class="page" id="page-profile">
+          <div class="profile-cover"></div>
+          <div class="profile-main card">
+            <div class="profile-intro">
+              <div class="avatar avatar-large">А</div>
+              <div class="profile-identity"><span class="member-label" id="member-label">ЧИТАТЕЛЬ BOOKLY · С ОКТЯБРЯ 2024</span><span class="role-badge" id="admin-badge" hidden>ADMIN</span><h1 id="profile-name">Александра Иванова</h1><p id="profile-bio">Собираю истории, места и красивые издания. Всегда ищу книгу, которая попадёт в настроение.</p></div>
+              <div class="profile-buttons"><button class="button button-outline edit-profile" id="edit-profile">Редактировать профиль</button><button class="button button-logout" id="logout-button">Выйти из аккаунта</button></div>
+            </div>
+            <div class="profile-stats">
+              <div><strong id="profile-read-count">0</strong><span>прочитано книг</span></div>
+              <div><strong id="profile-shelf-count">0</strong><span>в библиотеке</span></div>
+              <div><strong id="profile-review-count">0</strong><span>публикаций</span></div>
+              <div><strong id="profile-followers">128</strong><span>читателей рядом</span></div>
+            </div>
+            <div class="profile-lower">
+              <div><h2>Любимые жанры</h2><p class="subtle">Истории, к которым возвращаюсь чаще всего.</p><div class="favorite-genres" id="favorite-genres"></div><button class="plain-link" id="edit-genres">＋ Добавить жанр</button></div>
+              <div class="reading-stats"><h2>Читательский год</h2><div class="chart-caption"><span>Книг по месяцам</span><strong id="profile-year-total">0 книг</strong></div><div class="bar-chart" id="reading-chart"></div><div class="chart-months"><span>ЯНВ</span><span>МАР</span><span>МАЙ</span><span>ИЮЛ</span><span>СЕН</span><span>НОЯ</span></div></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <nav class="mobile-nav" aria-label="Мобильная навигация">
+    <button class="mobile-nav-link active" data-page="feed"><span>⌂</span><small>Лента</small></button>
+    <button class="mobile-nav-link" data-page="catalog"><span>▤</span><small>Каталог</small></button>
+    <button class="mobile-nav-link" data-page="shelves"><span>▥</span><small>Полки</small></button>
+    <button class="mobile-nav-link" data-page="marathon"><span>◷</span><small>Марафон</small></button>
+    <button class="mobile-nav-link" data-page="profile"><span>○</span><small>Профиль</small></button>
+  </nav>
+
+  <section class="reader-screen" id="reader-screen" aria-label="Электронная книга" hidden>
+    <header class="reader-topbar">
+      <button class="reader-back" id="reader-back">← <span>К книге</span></button>
+      <div class="reader-book-heading"><span>BOOKLY READER</span><strong id="reader-book-title"></strong></div>
+      <div class="reader-top-actions">
+        <div class="reader-mode-switch" role="group" aria-label="Режим чтения">
+          <button class="active" id="reader-mode-read">READ</button>
+          <button id="reader-mode-listen">LISTEN</button>
+        </div>
+        <button class="reader-tool-button" id="reader-toc-toggle">Оглавление</button>
+        <button class="reader-tool-button" id="reader-settings-toggle" aria-label="Настройки чтения">Aa</button>
+      </div>
+    </header>
+    <div class="reader-workspace">
+      <aside class="reader-side-panel reader-toc" id="reader-toc" hidden>
+        <p class="reader-panel-label">ОГЛАВЛЕНИЕ</p>
+        <div id="reader-chapter-list"></div>
+        <p class="reader-panel-label reader-bookmarks-label">ЗАКЛАДКИ</p>
+        <div id="reader-bookmark-list"></div>
+      </aside>
+      <main class="reader-main">
+        <div class="reader-status"><span id="reader-chapter-status"></span><span id="reader-page-status"></span></div>
+        <article class="reader-paper" id="reader-paper">
+          <p class="reader-demo-note">ДЕМОНСТРАЦИОННЫЙ ТЕКСТ BOOKLY · НЕ ОРИГИНАЛЬНЫЙ ТЕКСТ КНИГИ</p>
+          <h1 id="reader-chapter-title"></h1>
+          <div class="reader-page-text" id="reader-page-text"></div>
+        </article>
+        <section class="reader-audio card hidden" id="reader-audio">
+          <div class="audio-heading"><div><p class="eyebrow">БРАУЗЕРНАЯ ОЗВУЧКА</p><h2>Слушай эту историю</h2></div><span class="audio-wave" aria-hidden="true">▂ ▅ ▃ ▇ ▄</span></div>
+          <p class="audio-disclaimer">Голос создаётся SpeechSynthesis в твоём браузере. Доступные голоса зависят от устройства.</p>
+          <div class="audio-controls">
+            <button class="audio-main-button" id="audio-toggle" aria-label="Начать озвучивание">▶</button>
+            <button class="audio-stop-button" id="audio-stop" aria-label="Остановить озвучивание">■</button>
+            <div class="audio-progress-wrap"><div class="audio-progress-track"><span id="audio-progress"></span></div><span id="audio-progress-label">Готово к воспроизведению</span></div>
+          </div>
+          <div class="audio-options">
+            <label>Голос<select id="audio-voice"><option value="">Автоматический · русский</option></select></label>
+            <label>Скорость <span id="audio-rate-label">1×</span><input id="audio-rate" type="range" min="0.75" max="1.5" step="0.25" value="1"></label>
+          </div>
+        </section>
+        <footer class="reader-footer">
+          <button class="reader-page-button" id="reader-prev">← Предыдущая</button>
+          <button class="reader-bookmark-button" id="reader-bookmark">＋ Закладка</button>
+          <div class="reader-progress-wrap"><div class="reader-progress-track"><span id="reader-progress-fill"></span></div><span id="reader-progress-label">0% прочитано</span></div>
+          <button class="reader-page-button" id="reader-next">Следующая →</button>
+        </footer>
+      </main>
+      <aside class="reader-side-panel reader-settings" id="reader-settings" hidden>
+        <p class="reader-panel-label">НАСТРОЙКИ ТЕКСТА</p>
+        <label class="reader-setting">Размер шрифта <span id="reader-font-label">20 px</span><input id="reader-font-size" type="range" min="16" max="30" step="1" value="20"></label>
+        <label class="reader-setting">Межстрочный интервал<select id="reader-line-height"><option value="1.55">Компактный</option><option value="1.8">Обычный</option><option value="2">Свободный</option></select></label>
+        <p class="reader-panel-label reader-theme-label">ЦВЕТ СТРАНИЦЫ</p>
+        <div class="reader-theme-options">
+          <button class="reader-theme-choice" data-reader-theme="light"><span class="theme-swatch swatch-light"></span>Светлая</button>
+          <button class="reader-theme-choice" data-reader-theme="paper"><span class="theme-swatch swatch-paper"></span>Бумага</button>
+          <button class="reader-theme-choice" data-reader-theme="dark"><span class="theme-swatch swatch-dark"></span>Тёмная</button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <dialog class="app-dialog" id="post-dialog">
+    <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Закрыть">×</button></form>
+    <div class="dialog-kicker">ТВОЯ ИСТОРИЯ</div><h2>Поделись впечатлением</h2><p class="dialog-subtitle">Книги становятся ближе, когда мы о них говорим.</p>
+    <form id="post-form">
+      <label class="form-label">Тип публикации<select id="post-type"><option value="review">Рецензия</option><option value="quote">Цитата</option></select></label>
+      <label class="form-label">Книга<select id="post-book"></select></label>
+      <label class="form-label">Текст публикации<textarea id="post-text" rows="4" placeholder="Расскажи, что думаешь..." required></textarea></label>
+      <div class="form-footer"><span>✦ Твои слова могут вдохновить кого-то.</span><button class="button button-dark" type="submit">Опубликовать <span>→</span></button></div>
+    </form>
+  </dialog>
+
+  <dialog class="app-dialog compact-dialog" id="goal-dialog">
+    <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Закрыть">×</button></form>
+    <div class="dialog-kicker">НОВАЯ ВЫСОТА</div><h2>Твоя цель</h2><p class="dialog-subtitle">Выбери число книг, которое вдохновляет.</p>
+    <form id="goal-form"><label class="form-label">Книг за год<input id="goal-input" type="number" min="1" max="365" required></label><button class="button button-dark full-button" type="submit">Сохранить цель</button></form>
+  </dialog>
+
+  <dialog class="app-dialog compact-dialog" id="profile-dialog">
+    <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Закрыть">×</button></form>
+    <div class="dialog-kicker">ТВОЁ ПРОСТРАНСТВО</div><h2>Профиль</h2><p class="dialog-subtitle">Расскажи о себе читателям BOOKLY.</p>
+    <form id="profile-form"><label class="form-label">Имя<input id="name-input" maxlength="40" required></label><label class="form-label">О себе<textarea id="bio-input" rows="3" maxlength="180"></textarea></label><button class="button button-dark full-button" type="submit">Сохранить изменения</button></form>
+  </dialog>
+
+  <dialog class="app-dialog compact-dialog" id="genre-dialog">
+    <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Закрыть">×</button></form>
+    <div class="dialog-kicker">ТВОИ ЛЮБИМЫЕ ИСТОРИИ</div><h2>Любимые жанры</h2><p class="dialog-subtitle">Выбери жанр, который особенно близок.</p>
+    <form id="genre-form"><label class="form-label">Жанр<select id="favorite-genre-input"></select></label><button class="button button-dark full-button" type="submit">Добавить жанр</button></form>
+  </dialog>
+
+  <dialog class="bookly-ai-dialog" id="book-ai-dialog" aria-labelledby="ai-book-title">
+    <div class="bookly-ai-window">
+      <aside class="ai-history-panel" id="ai-history-panel" aria-label="История разговоров">
+        <div class="ai-history-brand"><span class="brand-mark">b<span>.</span></span><div><strong>BOOKLY</strong><small>КНИЖНЫЙ ПОМОЩНИК</small></div></div>
+        <button class="ai-new-conversation" id="ai-new-conversation" type="button">＋ Новый разговор</button>
+        <p class="ai-panel-label">ИСТОРИЯ</p>
+        <div class="ai-conversation-list" id="ai-conversation-list"></div>
+        <p class="ai-sidebar-note">История и предпочтения хранятся только в этом браузере.</p>
+      </aside>
+      <main class="bookly-ai-main">
+        <header class="ai-main-header">
+          <div class="ai-main-heading">
+            <p class="eyebrow">BOOKLY · КНИЖНЫЙ ПОМОЩНИК</p>
+            <h2 id="ai-book-title">BOOKLY AI</h2>
+            <p id="ai-context-label">Подбор по каталогу и справка о книгах</p>
+          </div>
+          <div class="ai-header-tools">
+            <button class="ai-history-open" id="ai-history-toggle" type="button" aria-expanded="false" aria-controls="ai-history-panel">История</button>
+            <label class="ai-context-select">КОНТЕКСТ КНИГИ
+              <select id="ai-context-book" aria-label="Выбрать книгу для обсуждения"></select>
+            </label>
+            <button class="ai-settings-open" id="ai-settings-toggle" type="button" aria-expanded="false" aria-controls="ai-settings-panel">Настройки</button>
+            <form method="dialog" class="ai-close-form"><button class="ai-close" aria-label="Закрыть BOOKLY AI">×</button></form>
+          </div>
+        </header>
+        <div class="ai-demo-banner"><span></span><p id="ai-demo-status">Демо-режим: подключённого ИИ-сервиса нет. Рекомендации строятся только по каталогу BOOKLY.</p></div>
+        <div class="ai-messages" id="ai-messages" aria-live="polite" aria-relevant="additions text">
+          <div class="ai-welcome"><strong>О чём поговорим?</strong><p>Попроси подобрать книгу, обсуди описание или выбери произведение в контексте. В демо-режиме я не придумываю детали, которых нет в каталоге.</p></div>
+        </div>
+        <div class="ai-typing" id="ai-typing" hidden><span></span><span></span><span></span><small>Собираю ответ по каталогу…</small></div>
+        <div class="ai-live-status">
+          <div class="ai-wave" id="ai-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <p id="ai-status" role="status" aria-live="polite">Готов к разговору</p>
+        </div>
+        <div class="ai-prompts">
+          <button type="button" data-ai-prompt="Посоветуй книгу по моим любимым жанрам">По моим жанрам</button>
+          <button type="button" data-ai-prompt="Порекомендуй уютную книгу">По настроению</button>
+          <button type="button" data-ai-prompt="Посоветуй книгу для начинающего читателя">Для новичка</button>
+          <button type="button" data-ai-prompt="Покажи похожие книги">Похожие книги</button>
+        </div>
+        <form class="ai-form" id="ai-form">
+          <button class="ai-microphone" id="ai-mic-button" type="button" aria-label="Начать голосовой ввод" title="Голосовой ввод">♩</button>
+          <input id="ai-input" maxlength="800" placeholder="Напиши вопрос или попроси подобрать книгу…" autocomplete="off" aria-label="Сообщение для BOOKLY AI" required>
+          <button class="ai-send" id="ai-send" type="submit" aria-label="Отправить сообщение">↑</button>
+        </form>
+        <div class="ai-chat-controls">
+          <button id="ai-speak-toggle" type="button" aria-pressed="false">◖ Озвучивать ответы: выкл.</button>
+          <button id="ai-stop-speech" type="button">Остановить озвучивание</button>
+          <button id="ai-interrupt" type="button">Прервать запрос</button>
+        </div>
+      </main>
+      <aside class="ai-settings-panel" id="ai-settings-panel" hidden aria-label="Настройки и предпочтения">
+        <header class="ai-settings-header"><div><p class="ai-panel-label">ПЕРСОНАЛЬНО</p><h3>Твои настройки</h3></div><button id="ai-settings-close" type="button" aria-label="Закрыть настройки">×</button></header>
+        <section class="ai-preference-section"><h4>Любимые жанры</h4><p>Использую их при подборе.</p><div class="ai-preference-list" id="ai-preferred-genres"></div></section>
+        <section class="ai-preference-section"><h4>Любимые авторы</h4><p>Отметь авторов, которых читаешь охотнее.</p><div class="ai-preference-list ai-author-preferences" id="ai-preferred-authors"></div></section>
+        <section class="ai-voice-settings">
+          <h4>Голос помощника</h4>
+          <div class="ai-gender-toggle" role="group" aria-label="Предпочтительный тембр голоса">
+            <button type="button" data-ai-voice-gender="female">Женский</button>
+            <button type="button" data-ai-voice-gender="male">Мужской</button>
+          </div>
+          <label class="ai-voice-select">Русский голос<select id="assistant-voice"><option value="">Загрузка голосов…</option></select></label>
+          <p class="ai-voice-note" id="ai-voice-note">Выбираю естественный русский голос, если он доступен в браузере.</p>
+          <label class="ai-range-label">Скорость <output id="ai-rate-value">0,95×</output><input id="ai-rate" type="range" min="0.75" max="1.25" step="0.05" value="0.95"></label>
+          <label class="ai-range-label">Высота голоса <output id="ai-pitch-value">1,00</output><input id="ai-pitch" type="range" min="0.85" max="1.15" step="0.05" value="1"></label>
+          <button class="ai-voice-test" id="ai-voice-test" type="button">▶ Проверить голос</button>
+          <p class="ai-settings-note">Голос зависит от установленных голосовых пакетов браузера и устройства. API-ключи в BOOKLY не хранятся.</p>
+        </section>
+      </aside>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="script.js"></script>
+</body>
+</html>
