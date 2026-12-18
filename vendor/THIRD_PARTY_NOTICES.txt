@@ -1,0 +1,10 @@
+BOOKLY includes these locally bundled browser libraries:
+
+- PDF.js 3.11.174, Copyright 2023 Mozilla Foundation, Apache License 2.0.
+  See pdfjs/LICENSE.
+- fflate 0.8.2, MIT License.
+  See fflate/LICENSE.
+
+The application uses PDF.js for PDF text extraction and fflate for reading
+EPUB ZIP containers. Both libraries are loaded from this project; book files
+are parsed in the browser and are not sent to these projects or their CDNs.

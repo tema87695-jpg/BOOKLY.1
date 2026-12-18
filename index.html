@@ -94,6 +94,7 @@
         <div class="mobile-brand"><span class="brand-mark">b<span>.</span></span><span class="brand-name">bookly</span></div>
         <div class="breadcrumb"><span>BOOKLY</span><b>/</b><strong id="current-breadcrumb">Лента</strong></div>
         <div class="topbar-actions">
+          <button class="icon-button" id="theme-toggle" type="button" aria-label="Включить тёмную тему" title="Тёмная тема">☾</button>
           <button class="icon-button" id="header-search" aria-label="Найти книгу" title="Найти книгу">⌕</button>
           <button class="icon-button ai-launcher" id="bookly-ai-open" aria-label="Открыть BOOKLY AI" title="BOOKLY AI"><span aria-hidden="true">✦</span><span class="ai-launcher-label">AI</span></button>
           <button class="icon-button notification-button" id="notifications-button" aria-label="Уведомления" title="Уведомления">♧<i></i></button>
@@ -178,6 +179,7 @@
             <button class="shelf-tab active" data-shelf="reading">Читаю <span>0</span></button>
             <button class="shelf-tab" data-shelf="want">Хочу прочитать <span>0</span></button>
             <button class="shelf-tab" data-shelf="read">Прочитано <span>0</span></button>
+            <button class="shelf-tab" data-shelf="favorites">Избранное <span>0</span></button>
           </div>
           <div class="shelf-summary card"><span class="summary-icon">▥</span><span>В твоей библиотеке <strong id="shelf-total">0</strong> книг</span><span class="summary-dots">✳</span></div>
           <div class="book-grid shelf-grid" id="shelf-grid"></div>
@@ -271,19 +273,42 @@
           <button class="active" id="reader-mode-read">READ</button>
           <button id="reader-mode-listen">LISTEN</button>
         </div>
-        <button class="reader-tool-button" id="reader-toc-toggle">Закладки</button>
+        <button class="reader-tool-button" id="reader-toc-toggle">Оглавление</button>
         <button class="reader-tool-button" id="reader-settings-toggle" aria-label="Настройки чтения">Aa</button>
       </div>
     </header>
     <div class="reader-workspace">
       <aside class="reader-side-panel reader-toc" id="reader-toc" hidden>
-        <p class="reader-panel-label">ЗАКЛАДКИ</p>
+        <p class="reader-panel-label">ГЛАВЫ</p>
+        <div id="reader-chapter-list"></div>
+        <p class="reader-panel-label reader-bookmarks-label">ЗАКЛАДКИ</p>
         <div id="reader-bookmark-list"></div>
       </aside>
       <div class="reader-unavailable" id="reader-unavailable" role="status" hidden>
         <span class="reader-unavailable-mark">BOOKLY READER</span>
-        <h2>Полный текст недоступен</h2>
-        <p>В каталоге есть описание книги, но её полный текст не загружен. Ридер не будет подменять его демонстрационным или выдуманным содержимым.</p>
+        <h2 id="reader-unavailable-heading">Полный текст недоступен</h2>
+        <p id="reader-unavailable-message">В каталоге есть описание книги, но её полный текст не загружен. Загрузите EPUB, TXT или PDF, на который у вас есть права.</p>
+        <div class="reader-import-actions">
+          <button class="button button-dark" id="reader-upload-button" type="button" data-reader-upload>Загрузить книгу</button>
+          <a class="reader-public-search" id="reader-public-search" target="_blank" rel="noopener noreferrer">Найти доступную версию в Project Gutenberg ↗</a>
+          <input id="reader-import-file" type="file" accept=".epub,.txt,.pdf,application/epub+zip,text/plain,application/pdf" hidden>
+        </div>
+        <p class="reader-import-status" id="reader-import-status" role="status" aria-live="polite"></p>
+        <section class="reader-gutenberg" aria-labelledby="gutenberg-heading">
+          <p class="eyebrow">ОФИЦИАЛЬНЫЙ КАТАЛОГ · OPDS</p>
+          <h3 id="gutenberg-heading">Найти книгу в Project Gutenberg</h3>
+          <p class="gutenberg-legal-note">Каталог подтверждает статус прав в США. Перед загрузкой проверьте законодательство своей страны.</p>
+          <form class="gutenberg-search-form" id="gutenberg-search-form">
+            <label for="gutenberg-search-query">Название и автор</label>
+            <div>
+              <input id="gutenberg-search-query" type="search" maxlength="120" required>
+              <button class="button button-dark" type="submit">Найти</button>
+            </div>
+          </form>
+          <p class="gutenberg-search-status" id="gutenberg-search-status" role="status" aria-live="polite"></p>
+          <div class="gutenberg-results" id="gutenberg-results"></div>
+          <button class="button button-outline gutenberg-more hidden" id="gutenberg-more" type="button">Показать ещё книги</button>
+        </section>
       </div>
       <main class="reader-main" id="reader-main">
         <div class="reader-status">
@@ -442,6 +467,8 @@
   </dialog>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="vendor/fflate/fflate.js"></script>
+  <script src="vendor/pdfjs/pdf.min.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

@@ -204,6 +204,14 @@
 
   const STORAGE_KEY = "bookly-state-v1";
   const READING_STATS_KEY = "bookly-reading-stats-v1";
+  const READER_DATABASE_NAME = "bookly-reader-library";
+  const READER_DATABASE_VERSION = 1;
+  const READER_DOCUMENT_STORE = "documents";
+  const MAX_READER_UPLOAD_BYTES = 100 * 1024 * 1024;
+  const MAX_EPUB_EXPANDED_BYTES = 250 * 1024 * 1024;
+  const GUTENBERG_ORIGIN = "https://www.gutenberg.org";
+  const GUTENBERG_DETAIL_DELAY_MS = 2000;
+  const GUTENBERG_INITIAL_RESULT_LIMIT = 8;
   const ADMIN_EMAIL = "admin@bookly.demo";
   const ADMIN_PASSWORD_HASH = "b4e0e7556f556413b2d02ea6a59a10532968fcbce34ae7b4e38da0007602247b";
   const genres = [...new Set(books.map(book => book.genre))];
@@ -228,7 +236,7 @@
   let selectedAuthorId = "";
   let selectedSeriesId = "";
   let feedFilter = "all";
-  let selectedBook = books.find(book => book.id === state.selectedBookId) || books[0];
+  let selectedBook = getBook(state.selectedBookId) || books[0];
   let toastTimer;
   let readerActivityTimer = null;
   let readerClockRunning = false;
@@ -237,7 +245,16 @@
   let readerCurrentPageKey = "";
   let readerText = "";
   let readerPages = [];
+  let readerChapters = [];
+  let readerDocument = null;
+  let readerDatabasePromise = null;
+  let readerLoadToken = 0;
   let readerLayoutTimer = null;
+  let gutenbergSearchController = null;
+  let gutenbergSearchItems = [];
+  let gutenbergVisibleCount = 0;
+  let gutenbergDetailsLoading = false;
+  let pendingGutenbergImport = null;
 
   function initialState() {
     return {
@@ -253,9 +270,12 @@
       selectedBookId: "midnight-library",
       quoteSaved: false,
       savedPosts: [],
+      favoriteBookIds: [],
       following: [],
+      appTheme: "light",
       readerProgress: {},
       readerBookmarks: {},
+      gutenbergBooksByUser: {},
       readerSettings: { theme: "paper", fontSize: 20, lineHeight: 1.8, speechRate: 1 },
       aiChats: {},
       aiConversations: [],
@@ -347,9 +367,16 @@
         comments: parsed.comments || defaults.comments,
         customReviews: parsed.customReviews || {},
         savedPosts: Array.isArray(parsed.savedPosts) ? parsed.savedPosts : [],
+        favoriteBookIds: Array.isArray(parsed.favoriteBookIds)
+          ? [...new Set(parsed.favoriteBookIds.filter(id => typeof id === "string"))]
+          : [],
         following: Array.isArray(parsed.following) ? parsed.following : [],
+        appTheme: parsed.appTheme === "dark" ? "dark" : "light",
         readerProgress: parsed.readerProgress || {},
         readerBookmarks: parsed.readerBookmarks || {},
+        gutenbergBooksByUser: parsed.gutenbergBooksByUser && typeof parsed.gutenbergBooksByUser === "object"
+          ? parsed.gutenbergBooksByUser
+          : {},
         readerSettings: { ...defaults.readerSettings, ...(parsed.readerSettings || {}) },
         aiChats,
         aiConversations,
@@ -614,7 +641,51 @@
     return String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
   }
 
-  function getBook(id) { return books.find(book => book.id === id); }
+  function getUserGutenbergBooks() {
+    const storedBooks = state.gutenbergBooksByUser?.[readingStatsUserKey(activeAccount)];
+    return Array.isArray(storedBooks) ? storedBooks : [];
+  }
+
+  function getGutenbergBookId(gutenbergId) {
+    const owner = readingStatsUserKey(activeAccount);
+    let hash = 2166136261;
+    for (let index = 0; index < owner.length; index += 1) {
+      hash = Math.imul(hash ^ owner.charCodeAt(index), 16777619);
+    }
+    return `pg-${gutenbergId}-${(hash >>> 0).toString(36)}`;
+  }
+
+  function createGutenbergBookRecord(item) {
+    return {
+      id: item.id,
+      gutenbergId: item.gutenbergId,
+      isGutenberg: true,
+      title: item.title,
+      author: item.author,
+      genre: "Project Gutenberg",
+      rating: null,
+      year: null,
+      cover: "",
+      description: "",
+      sourceUrl: item.details.pageUrl,
+      languages: item.details.languages,
+      sourceRights: item.details.rights
+    };
+  }
+
+  function saveGutenbergBookToLibrary(book) {
+    const owner = readingStatsUserKey(activeAccount);
+    state.gutenbergBooksByUser[owner] ||= [];
+    if (!state.gutenbergBooksByUser[owner].some(item => item.id === book.id)) {
+      state.gutenbergBooksByUser[owner].push(book);
+    }
+    state.shelves.want = [book.id, ...state.shelves.want.filter(id => id !== book.id)];
+    saveState();
+  }
+
+  function getBook(id) {
+    return books.find(book => book.id === id) || getUserGutenbergBooks().find(book => book.id === id);
+  }
   function readCount() { return state.shelves.read.length; }
   function shelfOf(id) { return Object.keys(state.shelves).find(key => state.shelves[key].includes(id)) || ""; }
   function bookCover(book) { return book ? book.cover : books[0].cover; }
@@ -625,6 +696,43 @@
     toast.classList.add("visible");
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toast.classList.remove("visible"), 2600);
+  }
+
+  function applyAppTheme() {
+    document.body.dataset.theme = state.appTheme === "dark" ? "dark" : "light";
+    const button = document.getElementById("theme-toggle");
+    if (!button) return;
+    const dark = state.appTheme === "dark";
+    button.textContent = dark ? "☀" : "☾";
+    button.title = dark ? "Светлая тема" : "Тёмная тема";
+    button.setAttribute("aria-label", dark ? "Включить светлую тему" : "Включить тёмную тему");
+    button.setAttribute("aria-pressed", String(dark));
+  }
+
+  function toggleFavoriteBook(bookId) {
+    const isFavorite = state.favoriteBookIds.includes(bookId);
+    state.favoriteBookIds = isFavorite
+      ? state.favoriteBookIds.filter(id => id !== bookId)
+      : [...state.favoriteBookIds, bookId];
+    saveState();
+    if (currentPage === "shelves") renderShelves();
+    else if (currentPage === "catalog") renderCatalog();
+    else if (currentPage === "book") renderBookDetail();
+    showToast(isFavorite ? "Книга удалена из избранного." : "Книга добавлена в избранное.");
+  }
+
+  function getBookRating(book) {
+    const ratings = (state.customReviews[book.id] || [])
+      .map(review => Number(review.rating))
+      .filter(value => Number.isFinite(value) && value >= 1 && value <= 5);
+    return ratings.length ? ratings.reduce((sum, value) => sum + value, 0) / ratings.length : book.rating;
+  }
+
+  function getReaderProgress(bookId) {
+    const progress = state.readerProgress[bookId];
+    return progress && Number.isFinite(progress.percent)
+      ? Math.max(0, Math.min(100, Math.round(progress.percent)))
+      : null;
   }
 
   function navigate(page, preserveCatalog = false) {
@@ -654,15 +762,25 @@
   function renderBooks(items, container, options = {}) {
     container.innerHTML = items.map(book => {
       const activeShelf = shelfOf(book.id);
+      const isFavorite = state.favoriteBookIds.includes(book.id);
+      const progress = getReaderProgress(book.id);
+      const cover = book.cover
+        ? `<img src="${escapeHTML(book.cover)}" alt="Обложка книги «${escapeHTML(book.title)}»" loading="lazy">`
+        : `<span class="book-cover-fallback"><small>BOOKLY READER</small><strong>${escapeHTML(book.title)}</strong><small>${escapeHTML(book.author)}</small></span>`;
+      const bookRating = getBookRating(book);
+      const rating = Number.isFinite(bookRating)
+        ? `<span class="cover-rating"><span>★</span>${bookRating.toFixed(1)}</span>`
+        : "";
       return `<article class="book-card">
         <div class="cover-wrap" data-open-book="${book.id}" role="button" tabindex="0" aria-label="Открыть книгу «${escapeHTML(book.title)}»">
-          <img src="${escapeHTML(book.cover)}" alt="Обложка книги «${escapeHTML(book.title)}»" loading="lazy">
-          <span class="cover-rating"><span>★</span>${book.rating.toFixed(1)}</span>
+          ${cover}${rating}
         </div>
+        <button class="favorite-toggle ${isFavorite ? "active" : ""}" type="button" data-favorite-book="${book.id}" aria-pressed="${isFavorite}" aria-label="${isFavorite ? "Убрать из" : "Добавить в"} избранное: «${escapeHTML(book.title)}»">${isFavorite ? "♥" : "♡"}</button>
         ${options.sequence && book.seriesOrder ? `<span class="series-book-order">КНИГА ${book.seriesOrder}</span>` : ""}
         <h3 class="book-card-title" data-open-book="${book.id}">${escapeHTML(book.title)}</h3>
         <p class="book-card-author">${escapeHTML(book.author)}</p>
         ${options.description ? `<p class="collection-book-description">${escapeHTML(book.description)}</p>` : ""}
+        ${progress !== null ? `<div class="book-reading-progress"><span>${progress}% прочитано</span><div><i style="width:${progress}%"></i></div><button type="button" data-continue-book="${book.id}">Продолжить чтение</button></div>` : ""}
         <div class="book-card-bottom"><span class="book-genre">${escapeHTML(book.genre)}</span>
           <select class="shelf-select" data-book-shelf="${book.id}" aria-label="Полка для книги «${escapeHTML(book.title)}»">
             <option value="" ${!activeShelf ? "selected" : ""}>＋ На полку</option>
@@ -678,6 +796,14 @@
       element.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openBook(element.dataset.openBook); } });
     });
     container.querySelectorAll("[data-book-shelf]").forEach(select => select.addEventListener("change", () => moveBook(select.dataset.bookShelf, select.value)));
+    container.querySelectorAll("[data-favorite-book]").forEach(button => button.addEventListener("click", event => {
+      event.stopPropagation();
+      toggleFavoriteBook(button.dataset.favoriteBook);
+    }));
+    container.querySelectorAll("[data-continue-book]").forEach(button => button.addEventListener("click", event => {
+      event.stopPropagation();
+      openReader(button.dataset.continueBook, "read");
+    }));
     if (options.empty) options.empty.classList.toggle("hidden", items.length > 0);
   }
 
@@ -900,12 +1026,20 @@
   function renderShelves() {
     document.querySelectorAll("[data-shelf]").forEach(button => {
       button.classList.toggle("active", button.dataset.shelf === currentShelf);
-      button.querySelector("span").textContent = state.shelves[button.dataset.shelf].length;
+      const count = button.dataset.shelf === "favorites"
+        ? state.favoriteBookIds.length
+        : state.shelves[button.dataset.shelf].length;
+      button.querySelector("span").textContent = count;
     });
     const allCount = Object.values(state.shelves).reduce((sum, shelf) => sum + shelf.length, 0);
     document.getElementById("shelf-total").textContent = allCount;
-    const items = state.shelves[currentShelf].map(getBook).filter(Boolean);
-    renderBooks(items, document.getElementById("shelf-grid"), { empty: document.getElementById("shelf-empty") });
+    const items = (currentShelf === "favorites" ? state.favoriteBookIds : state.shelves[currentShelf]).map(getBook).filter(Boolean);
+    const empty = document.getElementById("shelf-empty");
+    empty.querySelector("h3").textContent = currentShelf === "favorites" ? "Пока нет избранных книг" : "Полка пока свободна";
+    empty.querySelector("p").textContent = currentShelf === "favorites"
+      ? "Нажми на сердечко в карточке книги, чтобы сохранить её здесь."
+      : "Выбери книгу из каталога, чтобы начать собирать свою коллекцию.";
+    renderBooks(items, document.getElementById("shelf-grid"), { empty });
   }
 
   function moveBook(bookId, shelf) {
@@ -1020,20 +1154,31 @@
     probe.style.font = styles.font;
     document.body.appendChild(probe);
 
-    let ranges;
+    const sections = readerChapters.length
+      ? readerChapters
+      : [{ title: "Полный текст", startOffset: 0, endOffset: text.length }];
+    const pages = [];
     try {
-      ranges = paginateReaderRanges(text, maxHeight, candidate => {
-        probe.innerHTML = candidate.split(/\n{2,}/).map(paragraph => `<p>${escapeHTML(paragraph)}</p>`).join("");
-        return probe.scrollHeight;
-      }, approximateCharacters);
+      sections.forEach((chapter, chapterIndex) => {
+        const startOffset = Math.max(0, chapter.startOffset);
+        const endOffset = Math.min(text.length, chapter.endOffset);
+        const chapterText = text.slice(startOffset, endOffset);
+        if (!chapterText.trim()) return;
+        const ranges = paginateReaderRanges(chapterText, maxHeight, candidate => {
+          probe.innerHTML = candidate.split(/\n{2,}/).map(paragraph => `<p>${escapeHTML(paragraph)}</p>`).join("");
+          return probe.scrollHeight;
+        }, approximateCharacters);
+        ranges.forEach(range => pages.push({
+          startOffset: startOffset + range.start,
+          endOffset: startOffset + range.end,
+          text: chapterText.slice(range.start, range.end),
+          chapterIndex
+        }));
+      });
     } finally {
       probe.remove();
     }
-    return ranges.map(range => ({
-      startOffset: range.start,
-      endOffset: range.end,
-      text: text.slice(range.start, range.end)
-    }));
+    return pages;
   }
 
   function getReaderPageIndexForOffset(offset) {
@@ -1058,6 +1203,18 @@
 
   function getReaderPageNumber(pageIndex) {
     return pageIndex + 1;
+  }
+
+  function createReaderProgress(pageIndex) {
+    const page = readerPages[pageIndex];
+    if (!page || !readerPages.length || !readerText.length) return null;
+    return {
+      offset: page.startOffset,
+      pageNumber: getReaderPageNumber(pageIndex),
+      pageCount: readerPages.length,
+      totalLength: readerText.length,
+      percent: Math.round(getReaderPageNumber(pageIndex) / readerPages.length * 100)
+    };
   }
 
   function flushReaderActivity() {
@@ -1121,6 +1278,7 @@
     const bookId = selectedBook.id;
     const location = getReaderLocation(bookId);
     const page = readerPages[location.pageIndex];
+    const chapter = readerChapters[page.chapterIndex];
     const pageCount = getReaderPageCount();
     const pageNumber = getReaderPageNumber(location.pageIndex);
     const pageKey = `${bookId}:${pageNumber}`;
@@ -1135,12 +1293,19 @@
     const percent = Math.round(pageNumber / pageCount * 100);
     const bookmarks = Array.isArray(state.readerBookmarks[bookId]) ? state.readerBookmarks[bookId] : [];
     document.getElementById("reader-book-title").textContent = selectedBook.title;
-    document.getElementById("reader-chapter-status").textContent = "Полный текст книги";
+    document.getElementById("reader-chapter-status").textContent = chapter?.title || "Полный текст книги";
     document.getElementById("reader-page-status").textContent = `из ${pageCount}`;
     document.getElementById("reader-page-input").value = pageNumber;
     document.getElementById("reader-page-input").max = pageCount;
-    document.getElementById("reader-chapter-title").textContent = "Текст книги";
+    const chapterTitle = chapter?.title || "Полный текст";
+    const firstParagraph = normalizeImportedText(page.text.split(/\n\n+/, 1)[0] || "").replace(/\s+/g, " ").toLocaleLowerCase("ru-RU");
+    const chapterTitleElement = document.getElementById("reader-chapter-title");
+    chapterTitleElement.textContent = chapterTitle;
+    chapterTitleElement.hidden = firstParagraph === chapterTitle.replace(/\s+/g, " ").toLocaleLowerCase("ru-RU");
     document.getElementById("reader-page-text").innerHTML = page.text.split(/\n\n+/).map(paragraph => `<p>${escapeHTML(paragraph)}</p>`).join("");
+    document.getElementById("reader-source-note").textContent = readerDocument?.format
+      ? `ИМПОРТИРОВАНО · ${readerDocument.format}`
+      : "ПОЛНЫЙ ТЕКСТ КНИГИ";
     document.getElementById("reader-progress-fill").style.width = `${percent}%`;
     document.getElementById("reader-progress-label").textContent = `${percent}% прочитано`;
     document.getElementById("reader-prev").disabled = pageNumber === 1;
@@ -1149,6 +1314,20 @@
     const isBookmarked = bookmarks.some(mark => mark && mark.offset === page.startOffset);
     bookmarkButton.textContent = isBookmarked ? "✓ Закладка добавлена" : "＋ Закладка";
     bookmarkButton.setAttribute("aria-pressed", String(isBookmarked));
+
+    const chapterEntries = readerChapters.map((item, index) => ({
+      item,
+      index,
+      pageIndex: readerPages.findIndex(readerPage => readerPage.chapterIndex === index)
+    })).filter(entry => entry.pageIndex >= 0);
+    document.getElementById("reader-chapter-list").innerHTML = chapterEntries
+      .map(entry => `<button class="reader-toc-link ${entry.index === page.chapterIndex ? "active" : ""}" data-reader-chapter="${entry.index}"><span>${String(entry.index + 1).padStart(2, "0")}</span>${escapeHTML(entry.item.title)}</button>`)
+      .join("");
+    document.getElementById("reader-chapter-list").querySelectorAll("[data-reader-chapter]").forEach(button => button.addEventListener("click", () => {
+      const chapterIndex = Number(button.dataset.readerChapter);
+      const chapter = chapterEntries.find(entry => entry.index === chapterIndex);
+      if (chapter) goToReaderPage(chapter.pageIndex);
+    }));
 
     const pageBookmarks = bookmarks.map((mark, index) => ({
       index,
@@ -1178,7 +1357,7 @@
     flushReaderActivity();
     finishReaderPage();
     readerCurrentPageKey = "";
-    state.readerProgress[selectedBook.id] = { offset: page.startOffset };
+    state.readerProgress[selectedBook.id] = createReaderProgress(pageIndex);
     saveState();
   }
 
@@ -1196,6 +1375,382 @@
     return source.replace(/\r\n?/g, "\n");
   }
 
+  function getReaderDocumentKey(bookId) {
+    return `${readingStatsUserKey(activeAccount)}:${bookId}`;
+  }
+
+  function openReaderDatabase() {
+    if (readerDatabasePromise) return readerDatabasePromise;
+    if (!window.indexedDB) throw new Error("Это браузер не поддерживает локальную библиотеку IndexedDB.");
+    const opening = new Promise((resolve, reject) => {
+      const request = window.indexedDB.open(READER_DATABASE_NAME, READER_DATABASE_VERSION);
+      request.onupgradeneeded = () => {
+        const database = request.result;
+        if (!database.objectStoreNames.contains(READER_DOCUMENT_STORE)) {
+          database.createObjectStore(READER_DOCUMENT_STORE, { keyPath: "key" });
+        }
+      };
+      request.onsuccess = () => {
+        const database = request.result;
+        database.onversionchange = () => database.close();
+        resolve(database);
+      };
+      request.onerror = () => reject(request.error || new Error("Не удалось открыть локальную библиотеку."));
+      request.onblocked = () => reject(new Error("Обновление локальной библиотеки заблокировано другой вкладкой BOOKLY."));
+    });
+    readerDatabasePromise = opening.catch(error => {
+      readerDatabasePromise = null;
+      throw error;
+    });
+    return readerDatabasePromise;
+  }
+
+  async function getStoredReaderDocument(bookId) {
+    const database = await openReaderDatabase();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(READER_DOCUMENT_STORE, "readonly");
+      const request = transaction.objectStore(READER_DOCUMENT_STORE).get(getReaderDocumentKey(bookId));
+      request.onsuccess = () => resolve(request.result || null);
+      request.onerror = () => reject(request.error || new Error("Не удалось прочитать книгу из локальной библиотеки."));
+      transaction.onabort = () => reject(transaction.error || new Error("Чтение локальной библиотеки было прервано."));
+    });
+  }
+
+  async function saveReaderDocument(documentRecord) {
+    const database = await openReaderDatabase();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(READER_DOCUMENT_STORE, "readwrite");
+      transaction.objectStore(READER_DOCUMENT_STORE).put(documentRecord);
+      transaction.oncomplete = () => resolve();
+      transaction.onerror = () => reject(transaction.error || new Error("Не удалось сохранить книгу в локальной библиотеке."));
+      transaction.onabort = () => reject(transaction.error || new Error("Сохранение книги было прервано."));
+    });
+  }
+
+  function normalizeImportedText(text) {
+    return String(text).replace(/^\uFEFF/, "").replace(/\u0000/g, "").replace(/\r\n?/g, "\n").trim();
+  }
+
+  function splitRecognizedTextChapters(text, defaultTitle) {
+    const source = normalizeImportedText(text);
+    if (!source) return [];
+    const matches = [...source.matchAll(/^[ \t]*(?:глава|chapter|часть|part)[ \t]+.+$/gim)];
+    if (!matches.length) return [{ title: defaultTitle || "Полный текст", text: source }];
+
+    const chapters = [];
+    if (matches[0].index > 0) {
+      const introduction = source.slice(0, matches[0].index).trim();
+      if (introduction) chapters.push({ title: "Без заголовка", text: introduction });
+    }
+    matches.forEach((match, index) => {
+      const end = matches[index + 1]?.index ?? source.length;
+      const chapterText = source.slice(match.index, end).trim();
+      if (chapterText) chapters.push({ title: match[0].trim(), text: chapterText });
+    });
+    return chapters.length ? chapters : [{ title: defaultTitle || "Полный текст", text: source }];
+  }
+
+  function createReaderDocument(book, sourceFile, format, chapters) {
+    const sourceChapters = chapters
+      .filter(chapter => chapter && typeof chapter.text === "string" && chapter.text.trim())
+      .map(chapter => ({ title: String(chapter.title || "").trim() || "Без заголовка", text: normalizeImportedText(chapter.text) }));
+    if (!sourceChapters.length) throw new Error("В файле не найден читаемый текст.");
+
+    let text = "";
+    const indexedChapters = sourceChapters.map((chapter, index) => {
+      const startOffset = text.length;
+      text += chapter.text;
+      if (index < sourceChapters.length - 1) text += "\n\n";
+      return { title: chapter.title, startOffset, endOffset: text.length };
+    });
+    if (!text.trim()) throw new Error("В файле не найден читаемый текст.");
+    const ownerId = readingStatsUserKey(activeAccount);
+    return {
+      key: `${ownerId}:${book.id}`,
+      ownerId,
+      bookId: book.id,
+      title: book.title,
+      sourceFile,
+      format,
+      importedAt: new Date().toISOString(),
+      text,
+      chapters: indexedChapters
+    };
+  }
+
+  function validateReaderDocument(documentRecord, bookId) {
+    if (!documentRecord) return null;
+    const hasText = typeof documentRecord.text === "string";
+    let expectedOffset = 0;
+    const chaptersAreValid = hasText && Array.isArray(documentRecord.chapters) && documentRecord.chapters.every(chapter => {
+      const valid = chapter &&
+        typeof chapter.title === "string" &&
+        Number.isInteger(chapter.startOffset) &&
+        Number.isInteger(chapter.endOffset) &&
+        chapter.startOffset === expectedOffset &&
+        chapter.endOffset > chapter.startOffset &&
+        chapter.endOffset <= documentRecord.text.length;
+      if (valid) expectedOffset = chapter.endOffset;
+      return valid;
+    });
+    if (
+      documentRecord.bookId !== bookId ||
+      documentRecord.ownerId !== readingStatsUserKey(activeAccount) ||
+      !hasText ||
+      !chaptersAreValid ||
+      expectedOffset !== documentRecord.text.length
+    ) {
+      throw new Error("Сохранённая книга повреждена или принадлежит другому аккаунту.");
+    }
+    return documentRecord;
+  }
+
+  function decodeUtf8(bytes, label) {
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (error) {
+      throw new Error(`${label}: текст имеет некорректную кодировку UTF-8.`);
+    }
+  }
+
+  function decodeTextFile(bytes) {
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le", { fatal: true }).decode(bytes);
+    if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be", { fatal: true }).decode(bytes);
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      try {
+        return new TextDecoder("windows-1251").decode(bytes);
+      } catch (error) {
+        throw new Error("Не удалось определить кодировку TXT. Сохраните файл в UTF-8 и повторите импорт.");
+      }
+    }
+  }
+
+  function getEpubArchivePath(basePath, href) {
+    if (!href) return "";
+    const origin = "https://bookly-epub.invalid";
+    const base = new URL(basePath || "/", `${origin}/`);
+    const resolved = new URL(href, base);
+    if (resolved.origin !== origin) return "";
+    return decodeURIComponent(resolved.pathname).replace(/^\/+/, "");
+  }
+
+  function parseEpubXml(source, label) {
+    const documentNode = new DOMParser().parseFromString(source, "application/xml");
+    if (documentNode.querySelector("parsererror")) throw new Error(`EPUB: не удалось прочитать ${label}.`);
+    return documentNode;
+  }
+
+  function validateEpubArchive(bytes) {
+    if (bytes.length < 22) throw new Error("Файл не является корректным EPUB/ZIP-архивом.");
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const firstCandidate = Math.max(0, bytes.length - 22 - 0xffff);
+    let endRecord = -1;
+    for (let offset = bytes.length - 22; offset >= firstCandidate; offset -= 1) {
+      if (view.getUint32(offset, true) === 0x06054b50) {
+        endRecord = offset;
+        break;
+      }
+    }
+    if (endRecord < 0) throw new Error("EPUB: не найдена таблица ZIP-архива.");
+
+    const diskNumber = view.getUint16(endRecord + 4, true);
+    const directoryDisk = view.getUint16(endRecord + 6, true);
+    const diskEntries = view.getUint16(endRecord + 8, true);
+    const entryCount = view.getUint16(endRecord + 10, true);
+    const directorySize = view.getUint32(endRecord + 12, true);
+    const directoryOffset = view.getUint32(endRecord + 16, true);
+    if (diskNumber || directoryDisk || diskEntries !== entryCount) {
+      throw new Error("EPUB: многотомные ZIP-архивы не поддерживаются.");
+    }
+    if (entryCount === 0xffff || directorySize === 0xffffffff || directoryOffset === 0xffffffff) {
+      throw new Error("EPUB: ZIP64-архивы больше 4 ГБ не поддерживаются.");
+    }
+    if (entryCount > 20000 || directoryOffset + directorySize > endRecord) {
+      throw new Error("EPUB: структура ZIP-архива некорректна или слишком велика.");
+    }
+
+    let offset = directoryOffset;
+    let expandedBytes = 0;
+    for (let index = 0; index < entryCount; index += 1) {
+      if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) {
+        throw new Error("EPUB: повреждена таблица файлов ZIP-архива.");
+      }
+      const flags = view.getUint16(offset + 8, true);
+      const compression = view.getUint16(offset + 10, true);
+      const expandedSize = view.getUint32(offset + 24, true);
+      const filenameLength = view.getUint16(offset + 28, true);
+      const extraLength = view.getUint16(offset + 30, true);
+      const commentLength = view.getUint16(offset + 32, true);
+      if (flags & 1) throw new Error("EPUB зашифрован или защищён DRM; BOOKLY не обходит защиту.");
+      if (compression !== 0 && compression !== 8) throw new Error("EPUB использует неподдерживаемый метод сжатия.");
+      if (expandedSize === 0xffffffff) throw new Error("EPUB: ZIP64-архивы больше 4 ГБ не поддерживаются.");
+      expandedBytes += expandedSize;
+      if (expandedBytes > MAX_EPUB_EXPANDED_BYTES) {
+        throw new Error("Распакованный EPUB превышает безопасный предел 250 МБ.");
+      }
+      offset += 46 + filenameLength + extraLength + commentLength;
+    }
+    if (offset > directoryOffset + directorySize) throw new Error("EPUB: таблица ZIP-архива повреждена.");
+  }
+
+  function epubNavigationTitles(archive, packagePath, manifest, spine) {
+    const titles = {};
+    const navItem = manifest.find(item => item.properties.split(/\s+/).includes("nav"));
+    if (navItem) {
+      const navPath = getEpubArchivePath(packagePath, navItem.href);
+      const navBytes = archive[navPath];
+      if (navBytes) {
+        const navDocument = new DOMParser().parseFromString(decodeUtf8(navBytes, "EPUB navigation"), "text/html");
+        navDocument.querySelectorAll("a[href]").forEach(link => {
+          const path = getEpubArchivePath(navPath, link.getAttribute("href"));
+          const title = normalizeImportedText(link.textContent || "");
+          if (path && title && !titles[path]) titles[path] = title;
+        });
+      }
+    }
+
+    const tocId = spine.getAttribute("toc");
+    const ncxItem = manifest.find(item => item.id === tocId) || manifest.find(item => item.mediaType === "application/x-dtbncx+xml");
+    if (!ncxItem) return titles;
+    const ncxPath = getEpubArchivePath(packagePath, ncxItem.href);
+    const ncxBytes = archive[ncxPath];
+    if (!ncxBytes) return titles;
+    const ncx = parseEpubXml(decodeUtf8(ncxBytes, "EPUB navigation"), "оглавление NCX");
+    Array.from(ncx.getElementsByTagNameNS("*", "navPoint")).forEach(point => {
+      const source = point.getElementsByTagNameNS("*", "content")[0]?.getAttribute("src");
+      const title = normalizeImportedText(point.getElementsByTagNameNS("*", "text")[0]?.textContent || "");
+      const path = getEpubArchivePath(ncxPath, source);
+      if (path && title && !titles[path]) titles[path] = title;
+    });
+    return titles;
+  }
+
+  function extractEpubChapter(source, label) {
+    const documentNode = new DOMParser().parseFromString(source, "text/html");
+    const body = documentNode.body;
+    if (!body) throw new Error(`EPUB: пустая глава ${label}.`);
+    body.querySelectorAll("script,style,noscript,template,nav").forEach(element => element.remove());
+    const heading = normalizeImportedText(body.querySelector("h1,h2,h3,h4,h5,h6")?.textContent || "");
+    const blockSelector = "h1,h2,h3,h4,h5,h6,p,blockquote,pre,li";
+    const blocks = Array.from(body.querySelectorAll(blockSelector))
+      .filter(element => !element.parentElement?.closest(blockSelector))
+      .map(element => normalizeImportedText(element.textContent || ""))
+      .filter(Boolean);
+    const text = blocks.length ? blocks.join("\n\n") : normalizeImportedText(body.textContent || "");
+    return { title: heading, text };
+  }
+
+  function parseEpubFile(bytes) {
+    if (!window.fflate?.unzipSync) throw new Error("Не загрузился локальный EPUB-парсер.");
+    validateEpubArchive(bytes);
+    const archive = window.fflate.unzipSync(bytes);
+    const containerBytes = archive["META-INF/container.xml"];
+    if (!containerBytes) throw new Error("EPUB: отсутствует META-INF/container.xml.");
+    const container = parseEpubXml(decodeUtf8(containerBytes, "EPUB container"), "контейнер");
+    const rootfile = container.getElementsByTagNameNS("*", "rootfile")[0];
+    const packagePath = getEpubArchivePath("", rootfile?.getAttribute("full-path") || "");
+    if (!packagePath || !archive[packagePath]) throw new Error("EPUB: не найден основной OPF-файл.");
+    const packageDocument = parseEpubXml(decodeUtf8(archive[packagePath], "EPUB package"), "OPF-файл");
+    const manifest = Array.from(packageDocument.getElementsByTagNameNS("*", "item")).map(item => ({
+      id: item.getAttribute("id") || "",
+      href: item.getAttribute("href") || "",
+      mediaType: item.getAttribute("media-type") || "",
+      properties: item.getAttribute("properties") || ""
+    }));
+    const spine = packageDocument.getElementsByTagNameNS("*", "spine")[0];
+    if (!spine) throw new Error("EPUB: в OPF-файле отсутствует порядок чтения spine.");
+
+    const encryptionBytes = archive["META-INF/encryption.xml"];
+    if (encryptionBytes) {
+      const encryption = parseEpubXml(decodeUtf8(encryptionBytes, "EPUB encryption"), "описание шифрования");
+      const algorithms = Array.from(encryption.getElementsByTagNameNS("*", "EncryptionMethod"))
+        .map(method => method.getAttribute("Algorithm") || "");
+      if (algorithms.some(algorithm => !/idpf\.org\/2008\/embedding|ns\.adobe\.com\/pdf\/enc#RC/i.test(algorithm))) {
+        throw new Error("EPUB содержит DRM или зашифрованный текст; BOOKLY не обходит защиту.");
+      }
+    }
+
+    const navigation = epubNavigationTitles(archive, packagePath, manifest, spine);
+    const manifestById = new Map(manifest.map(item => [item.id, item]));
+    const chapters = [];
+    Array.from(spine.getElementsByTagNameNS("*", "itemref")).forEach((reference, index) => {
+      const item = manifestById.get(reference.getAttribute("idref") || "");
+      if (!item || item.properties.split(/\s+/).includes("nav")) return;
+      if (!/application\/xhtml\+xml|text\/html/i.test(item.mediaType)) return;
+      const chapterPath = getEpubArchivePath(packagePath, item.href);
+      const chapterBytes = archive[chapterPath];
+      if (!chapterBytes) throw new Error(`EPUB: не найден файл главы ${item.href}.`);
+      const extracted = extractEpubChapter(decodeUtf8(chapterBytes, `глава ${index + 1}`), item.href);
+      if (!extracted.text) return;
+      const title = navigation[chapterPath] || extracted.title || "Без заголовка";
+      const recognized = splitRecognizedTextChapters(extracted.text, title);
+      chapters.push(...recognized);
+    });
+    if (!chapters.length) throw new Error("EPUB: в порядке чтения не найден текст глав.");
+    return chapters;
+  }
+
+  async function parsePdfFile(bytes) {
+    const pdfjs = window.pdfjsLib;
+    if (!pdfjs?.getDocument) throw new Error("Не загрузился локальный PDF.js-парсер.");
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL("vendor/pdfjs/pdf.worker.min.js", document.baseURI).href;
+    const loadingTask = pdfjs.getDocument({ data: bytes, isEvalSupported: false });
+    let pdfDocument;
+    try {
+      pdfDocument = await loadingTask.promise;
+      const pageTexts = [];
+      for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += 1) {
+        const page = await pdfDocument.getPage(pageNumber);
+        const content = await page.getTextContent();
+        const lines = [];
+        let line = "";
+        content.items.forEach(item => {
+          if (typeof item.str !== "string") return;
+          line += item.str;
+          if (item.hasEOL) {
+            if (line.trim()) lines.push(line.trim());
+            line = "";
+          } else {
+            line += " ";
+          }
+        });
+        if (line.trim()) lines.push(line.trim());
+        const pageText = lines.join("\n").trim();
+        if (pageText) pageTexts.push(pageText);
+      }
+      const text = pageTexts.join("\n\n");
+      if (!text.trim()) throw new Error("В PDF не найден текстовый слой. Для сканов OCR не выполняется.");
+      return splitRecognizedTextChapters(text, "Полный текст");
+    } catch (error) {
+      if (error?.name === "PasswordException") throw new Error("PDF защищён паролем; импорт защищённых файлов не поддерживается.");
+      if (error instanceof Error && /PDF не найден текстовый слой/.test(error.message)) throw error;
+      throw new Error(`Не удалось извлечь текст PDF: ${error instanceof Error ? error.message : "неизвестная ошибка"}`);
+    } finally {
+      if (pdfDocument) await pdfDocument.destroy();
+      else await loadingTask.destroy();
+    }
+  }
+
+  async function parseReaderUpload(file, book) {
+    if (!file || !file.name) throw new Error("Не выбран файл книги.");
+    if (!file.size) throw new Error("Выбранный файл пуст.");
+    if (file.size > MAX_READER_UPLOAD_BYTES) throw new Error("Размер файла превышает 100 МБ.");
+    const format = file.name.split(".").pop().toLocaleLowerCase("en-US");
+    if (!["epub", "txt", "pdf"].includes(format)) throw new Error("Поддерживаются только файлы EPUB, TXT и PDF.");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let chapters;
+    if (format === "txt") {
+      chapters = splitRecognizedTextChapters(decodeTextFile(bytes), "Полный текст");
+    } else if (format === "epub") {
+      chapters = parseEpubFile(bytes);
+    } else {
+      chapters = await parsePdfFile(bytes);
+    }
+    return createReaderDocument(book, file.name, format.toUpperCase(), chapters);
+  }
+
   function repaginateReaderAtOffset(offset) {
     if (!selectedBook || !readerText) return;
     flushReaderActivity();
@@ -1204,11 +1759,7 @@
     readerCurrentPageKey = "";
     readerPageActiveMs = 0;
     const pageIndex = getReaderPageIndexForOffset(offset);
-    if (readerPages[pageIndex]) {
-      state.readerProgress[selectedBook.id] = {
-        offset: Math.max(0, Math.min(Number(offset) || 0, Math.max(0, readerText.length - 1)))
-      };
-    }
+    if (readerPages[pageIndex]) state.readerProgress[selectedBook.id] = createReaderProgress(pageIndex);
     saveState();
     renderReader();
   }
@@ -1224,10 +1775,21 @@
     }, 120);
   }
 
-  function openReader(bookId, mode) {
+  async function openReader(bookId, mode) {
     const book = getBook(bookId);
     if (!book) return;
+    if (gutenbergSearchController) gutenbergSearchController.abort();
+    gutenbergSearchController = null;
+    pendingGutenbergImport = null;
+    gutenbergSearchItems = [];
+    gutenbergVisibleCount = 0;
+    gutenbergDetailsLoading = false;
+    document.getElementById("gutenberg-results").innerHTML = "";
+    document.getElementById("gutenberg-search-status").textContent = "";
+    document.getElementById("gutenberg-more").hidden = true;
+    document.getElementById("gutenberg-search-query").value = `${book.title} ${book.author}`.trim();
     stopReaderActivity();
+    const loadToken = ++readerLoadToken;
     selectedBook = book;
     state.selectedBookId = book.id;
     saveState();
@@ -1235,43 +1797,341 @@
     document.querySelector(".mobile-nav").hidden = true;
     document.getElementById("reader-screen").hidden = false;
     document.body.classList.add("reader-open");
-    readerText = getBookReaderText(book);
+    readerText = "";
+    readerPages = [];
+    readerChapters = [];
+    readerDocument = null;
     const paper = document.getElementById("reader-paper");
     paper.dataset.theme = state.readerSettings.theme;
     paper.style.setProperty("--reader-font-size", `${state.readerSettings.fontSize}px`);
     paper.style.setProperty("--reader-line-height", state.readerSettings.lineHeight);
-    document.getElementById("reader-unavailable").hidden = true;
-    document.getElementById("reader-main").hidden = false;
-    document.querySelector(".reader-top-actions").hidden = false;
-    readerPages = readerText.trim() ? paginateReaderText(readerText) : [];
-    const hasText = readerPages.length > 0;
     document.getElementById("reader-book-title").textContent = book.title;
-    document.getElementById("reader-unavailable").hidden = hasText;
-    document.getElementById("reader-main").hidden = !hasText;
-    document.querySelector(".reader-top-actions").hidden = !hasText;
+    document.getElementById("reader-unavailable").hidden = false;
+    document.getElementById("reader-main").hidden = true;
+    document.querySelector(".reader-top-actions").hidden = true;
+    document.getElementById("reader-unavailable-heading").textContent = "Проверяю локальную библиотеку";
+    document.getElementById("reader-unavailable-message").textContent = "Ищу импортированный текст книги на этом устройстве.";
+    document.getElementById("reader-import-status").textContent = "";
+    document.getElementById("reader-public-search").href =
+      `https://www.gutenberg.org/ebooks/search/?query=${encodeURIComponent(`${book.title} ${book.author}`)}`;
     document.getElementById("reader-audio").classList.toggle("hidden", mode !== "listen");
     document.getElementById("reader-mode-read").classList.toggle("active", mode !== "listen");
     document.getElementById("reader-mode-listen").classList.toggle("active", mode === "listen");
     document.getElementById("reader-toc").hidden = true;
     document.getElementById("reader-settings").hidden = true;
-    if (hasText) {
-      renderReader();
-      startReaderActivity();
-      if (document.fonts?.ready) {
-        document.fonts.ready.then(() => {
-          if (!document.getElementById("reader-screen").hidden && selectedBook?.id === book.id) {
-            repaginateReaderAtOffset(getReaderLocation(book.id).offset);
-          }
-        });
-      }
-    } else {
-      readerCurrentPageKey = "";
-      updateAudioStatus();
-    }
     window.scrollTo({ top: 0 });
+
+    try {
+      let documentRecord = validateReaderDocument(await getStoredReaderDocument(book.id), book.id);
+      if (loadToken !== readerLoadToken) return;
+      if (!documentRecord) {
+        const suppliedText = getBookReaderText(book);
+        if (suppliedText.trim()) {
+          documentRecord = createReaderDocument(
+            book,
+            "",
+            "BOOKLY",
+            splitRecognizedTextChapters(suppliedText, "Полный текст")
+          );
+        }
+      }
+
+      readerDocument = documentRecord;
+      readerText = documentRecord?.text || "";
+      readerChapters = documentRecord?.chapters || [];
+      document.getElementById("reader-main").hidden = false;
+      readerPages = readerText.trim() ? paginateReaderText(readerText) : [];
+      const hasText = readerPages.length > 0;
+      document.getElementById("reader-unavailable").hidden = hasText;
+      document.getElementById("reader-main").hidden = !hasText;
+      document.querySelector(".reader-top-actions").hidden = !hasText;
+
+      if (hasText) {
+        const location = getReaderLocation(book.id);
+        state.readerProgress[book.id] = createReaderProgress(location.pageIndex);
+        saveState();
+        renderReader();
+        startReaderActivity();
+        if (document.fonts?.ready) {
+          document.fonts.ready.then(() => {
+            if (!document.getElementById("reader-screen").hidden && selectedBook?.id === book.id) {
+              repaginateReaderAtOffset(getReaderLocation(book.id).offset);
+            }
+          });
+        }
+      } else {
+        document.getElementById("reader-unavailable-heading").textContent = "Полный текст недоступен";
+        document.getElementById("reader-unavailable-message").textContent =
+          "Для этой книги нет сохранённого полного текста. Загрузите EPUB, TXT или PDF, на который у вас есть права, либо проверьте общественно доступную версию.";
+        document.getElementById("reader-import-status").textContent =
+          "Файл обрабатывается в браузере и хранится только на этом устройстве.";
+        readerCurrentPageKey = "";
+        updateAudioStatus();
+      }
+    } catch (error) {
+      if (loadToken !== readerLoadToken) return;
+      console.error("BOOKLY: не удалось открыть локальную книгу.", error);
+      document.getElementById("reader-unavailable-heading").textContent = "Не удалось открыть книгу";
+      document.getElementById("reader-unavailable-message").textContent =
+        error instanceof Error ? error.message : "Ошибка локального хранилища.";
+      document.getElementById("reader-import-status").textContent =
+        "Проверьте доступность хранилища браузера и попробуйте ещё раз.";
+    }
+  }
+
+  function isGutenbergHostUrl(value) {
+    try {
+      const url = new URL(value, GUTENBERG_ORIGIN);
+      return url.protocol === "https:" && url.hostname === "www.gutenberg.org";
+    } catch {
+      return false;
+    }
+  }
+
+  function isGutenbergUrl(value) {
+    try {
+      return isGutenbergHostUrl(value) && new URL(value, GUTENBERG_ORIGIN).pathname.startsWith("/ebooks/");
+    } catch {
+      return false;
+    }
+  }
+
+  function parseGutenbergXml(source, label) {
+    const parsed = new DOMParser().parseFromString(source, "application/xml");
+    if (parsed.querySelector("parsererror")) throw new Error(`Project Gutenberg вернул некорректный ${label}.`);
+    return parsed;
+  }
+
+  function formatGutenbergAuthor(value) {
+    const name = String(value).replace(/,\s*\d{3,4}(?:-\d{3,4})?\.?\s*$/, "").trim();
+    const parts = name.split(",").map(part => part.trim()).filter(Boolean);
+    return parts.length === 2 ? `${parts[1]} ${parts[0]}` : name;
+  }
+
+  function parseGutenbergSearchFeed(source) {
+    const atom = "http://www.w3.org/2005/Atom";
+    const openSearch = "http://a9.com/-/opensearch/1.1/";
+    const feed = parseGutenbergXml(source, "каталог");
+    const entries = Array.from(feed.getElementsByTagNameNS(atom, "entry")).map(entry => {
+      const title = entry.getElementsByTagNameNS(atom, "title")[0]?.textContent.trim() || "";
+      const authorText = entry.getElementsByTagNameNS(atom, "content")[0]?.textContent.trim() || "";
+      const author = /^\d[\d,.\s]*downloads$/i.test(authorText) ? "" : formatGutenbergAuthor(authorText);
+      const idLink = Array.from(entry.getElementsByTagNameNS(atom, "link"))
+        .find(link => link.getAttribute("rel") === "subsection" && link.getAttribute("type") === "application/atom+xml;profile=opds-catalog");
+      const idUrl = new URL(idLink?.getAttribute("href") || "", GUTENBERG_ORIGIN);
+      const idMatch = idUrl.pathname.match(/^\/ebooks\/(\d+)\.opds$/);
+      if (!title || !idMatch || !isGutenbergUrl(idUrl.href)) return null;
+      return {
+        gutenbergId: Number(idMatch[1]),
+        id: getGutenbergBookId(idMatch[1]),
+        title,
+        author: author || "Автор не указан",
+        opdsUrl: idUrl.href,
+        pageUrl: `${GUTENBERG_ORIGIN}/ebooks/${idMatch[1]}`,
+        details: null,
+        detailError: ""
+      };
+    }).filter(Boolean);
+    const total = Number(feed.getElementsByTagNameNS(openSearch, "totalResults")[0]?.textContent);
+    return { entries, total: Number.isFinite(total) ? total : entries.length };
+  }
+
+  function parseGutenbergBookFeed(source, item) {
+    const atom = "http://www.w3.org/2005/Atom";
+    const dcterms = "http://purl.org/dc/terms/";
+    const feed = parseGutenbergXml(source, "карточку книги");
+    const entries = Array.from(feed.getElementsByTagNameNS(atom, "entry"));
+    const entry = entries.find(candidate => {
+      const id = candidate.getElementsByTagNameNS(atom, "id")[0]?.textContent || "";
+      return new URL(id, GUTENBERG_ORIGIN).pathname === `/ebooks/${item.gutenbergId}.bibrec`;
+    }) || entries[0];
+    if (!entry) throw new Error("В карточке Project Gutenberg отсутствуют данные о книге.");
+    const entryContent = entry.getElementsByTagNameNS(atom, "content")[0];
+    const contentText = entryContent?.textContent || "";
+    const authorText = Array.from(entryContent?.getElementsByTagNameNS("http://www.w3.org/1999/xhtml", "p") || [])
+      .map(paragraph => paragraph.textContent.trim())
+      .find(paragraph => /^Author:/i.test(paragraph))
+      || contentText.match(/Author:\s*([\s\S]*?)(?=Contributor:|Illustrator:|Translator:|EBook No\.:|Published:|$)/i)?.[1];
+    const rights = entry.getElementsByTagNameNS(atom, "rights")[0]?.textContent.trim() || "";
+    const languages = [...new Set(Array.from(entry.getElementsByTagNameNS(dcterms, "language"))
+      .map(node => node.textContent.trim()).filter(Boolean))];
+    const links = Array.from(entry.getElementsByTagNameNS(atom, "link"));
+    const pageLink = Array.from(feed.getElementsByTagNameNS(atom, "link"))
+      .find(link => link.getAttribute("rel") === "alternate" && link.getAttribute("type") === "text/html");
+    const pageUrl = pageLink ? new URL(pageLink.getAttribute("href"), GUTENBERG_ORIGIN).href : item.pageUrl;
+    if (!isGutenbergUrl(pageUrl)) throw new Error("Project Gutenberg вернул некорректную ссылку на книгу.");
+    const acquisitions = links
+      .filter(link => (link.getAttribute("rel") || "").includes("opds-spec.org/acquisition"))
+      .map(link => {
+        const url = new URL(link.getAttribute("href") || "", GUTENBERG_ORIGIN);
+        const type = (link.getAttribute("type") || "").split(";")[0].trim().toLocaleLowerCase("en-US");
+        if (!isGutenbergUrl(url.href)) return null;
+        const kind = type === "application/epub+zip" ? "epub" : type === "text/plain" ? "txt" : "";
+        let label = type;
+        if (kind === "epub") label = /\.epub\.noimages(?:$|\?)/i.test(url.href) ? "EPUB без изображений" : "EPUB";
+        else if (kind === "txt") label = "TXT";
+        else if (type === "application/x-mobipocket-ebook") label = "Kindle";
+        else if (type === "text/html" || type === "application/xhtml+xml") label = "HTML";
+        return { url: url.href, type, kind, label };
+      }).filter(Boolean);
+    const rightsConfirmed = /public domain in the usa/i.test(rights);
+    const supportedFormats = acquisitions.filter(format => format.kind);
+    const preferredFormat = supportedFormats.find(format => format.kind === "epub" && /\.epub\.noimages(?:$|\?)/i.test(format.url))
+      || supportedFormats.find(format => format.kind === "epub")
+      || supportedFormats.find(format => format.kind === "txt")
+      || null;
+    return {
+      author: formatGutenbergAuthor(authorText?.replace(/^Author:\s*/i, "").replace(/\s+/g, " ") || ""),
+      rights,
+      rightsConfirmed,
+      languages,
+      acquisitions,
+      preferredFormat,
+      pageUrl
+    };
+  }
+
+  function renderGutenbergResults() {
+    const visibleItems = gutenbergSearchItems.slice(0, gutenbergVisibleCount);
+    const results = document.getElementById("gutenberg-results");
+    results.innerHTML = visibleItems.map(item => {
+      const metadata = item.details
+        ? `<span>Язык: ${escapeHTML(item.details.languages.join(", ") || "не указан")}</span><span>Формат: ${escapeHTML(item.details.acquisitions.map(format => format.label).filter(Boolean).join(", ") || "не указан")}</span><span>${item.details.rightsConfirmed ? "Статус: общественное достояние в США" : escapeHTML(item.details.rights || "Статус прав не указан")}</span>`
+        : `<span>${item.detailError ? escapeHTML(item.detailError) : "Проверяю язык, права и доступные форматы…"}</span>`;
+      const savedBook = getBook(item.id);
+      const canAdd = item.details?.rightsConfirmed && item.details.preferredFormat;
+      let buttonLabel = "Проверяю данные…";
+      if (item.detailError) buttonLabel = "Данные недоступны";
+      else if (savedBook) buttonLabel = "Открыть в Reader";
+      else if (canAdd) buttonLabel = "Открыть для загрузки";
+      else if (item.details && !item.details.rightsConfirmed) buttonLabel = "Права не подтверждены";
+      else if (item.details && !item.details.preferredFormat) buttonLabel = "Нет EPUB или TXT";
+      return `<article class="gutenberg-result">
+        <div class="gutenberg-cover-card" aria-label="Карточка BOOKLY, оригинальная обложка недоступна в каталоге">
+          <span>BOOKLY · КАТАЛОГ</span>
+          <strong>${escapeHTML(item.title)}</strong>
+          <small>${escapeHTML(item.author)}</small>
+          <span>PG #${item.gutenbergId}</span>
+        </div>
+        <div class="gutenberg-result-info">
+          <h4>${escapeHTML(item.title)}</h4>
+          <p class="gutenberg-result-author">${escapeHTML(item.author)}</p>
+          <p class="gutenberg-result-meta">${metadata}</p>
+          <div class="gutenberg-result-actions">
+            <button class="button button-dark" type="button" data-gutenberg-add="${item.gutenbergId}" ${!savedBook && !canAdd ? "disabled" : ""}>${buttonLabel}</button>
+            <a class="gutenberg-result-link" href="${escapeHTML(item.details?.pageUrl || item.pageUrl)}" target="_blank" rel="noopener noreferrer">Страница книги ↗</a>
+          </div>
+        </div>
+      </article>`;
+    }).join("");
+    results.querySelectorAll("[data-gutenberg-add]").forEach(button => {
+      button.addEventListener("click", () => startGutenbergManualImport(Number(button.dataset.gutenbergAdd)));
+    });
+    const moreButton = document.getElementById("gutenberg-more");
+    const hasMoreResults = gutenbergVisibleCount < gutenbergSearchItems.length;
+    moreButton.hidden = !hasMoreResults;
+    moreButton.classList.toggle("hidden", !hasMoreResults);
+    moreButton.disabled = gutenbergDetailsLoading;
+  }
+
+  async function loadGutenbergDetails(startIndex, endIndex, signal) {
+    gutenbergDetailsLoading = true;
+    document.getElementById("gutenberg-more").disabled = true;
+    try {
+      for (let index = startIndex; index < endIndex; index += 1) {
+        if (signal.aborted) return;
+        if (index > startIndex) {
+          await new Promise(resolve => setTimeout(resolve, GUTENBERG_DETAIL_DELAY_MS));
+          if (signal.aborted) return;
+        }
+        const item = gutenbergSearchItems[index];
+        if (!item || item.details || item.detailError) continue;
+        try {
+          const response = await fetch(item.opdsUrl, { signal, headers: { Accept: "application/atom+xml" } });
+          if (!response.ok) throw new Error(`Project Gutenberg вернул HTTP ${response.status}.`);
+          item.details = parseGutenbergBookFeed(await response.text(), item);
+          if (!item.author || item.author === "Автор не указан") item.author = item.details.author || item.author;
+        } catch (error) {
+          if (signal.aborted) return;
+          item.detailError = error instanceof Error ? error.message : "Не удалось проверить карточку книги.";
+          console.warn("BOOKLY: не удалось получить сведения OPDS о книге.", error);
+        }
+        renderGutenbergResults();
+      }
+    } finally {
+      if (gutenbergSearchController?.signal === signal) {
+        gutenbergDetailsLoading = false;
+        renderGutenbergResults();
+      }
+    }
+  }
+
+  async function searchGutenbergBooks(query) {
+    const searchText = query.trim().slice(0, 120);
+    if (!searchText) {
+      document.getElementById("gutenberg-search-status").textContent = "Укажи название книги или автора.";
+      return;
+    }
+    if (gutenbergSearchController) gutenbergSearchController.abort();
+    pendingGutenbergImport = null;
+    const controller = new AbortController();
+    gutenbergSearchController = controller;
+    gutenbergSearchItems = [];
+    gutenbergVisibleCount = 0;
+    gutenbergDetailsLoading = false;
+    document.getElementById("gutenberg-results").innerHTML = "";
+    document.getElementById("gutenberg-more").hidden = true;
+    document.getElementById("gutenberg-more").classList.add("hidden");
+    const status = document.getElementById("gutenberg-search-status");
+    status.textContent = "Ищу в официальном каталоге Project Gutenberg…";
+    try {
+      const url = new URL("/ebooks/search.opds/", GUTENBERG_ORIGIN);
+      url.searchParams.set("query", searchText);
+      const response = await fetch(url, { signal: controller.signal, headers: { Accept: "application/atom+xml" } });
+      if (!response.ok) throw new Error(`Каталог Project Gutenberg вернул HTTP ${response.status}.`);
+      const { entries, total } = parseGutenbergSearchFeed(await response.text());
+      if (controller.signal.aborted) return;
+      gutenbergSearchItems = entries;
+      gutenbergVisibleCount = Math.min(GUTENBERG_INITIAL_RESULT_LIMIT, entries.length);
+      if (!entries.length) {
+        status.textContent = "В каталоге совпадений не найдено. Попробуй оригинальное название или имя автора латиницей.";
+        return;
+      }
+      const more = total > gutenbergVisibleCount || entries.length > gutenbergVisibleCount
+        ? ` Показаны первые ${gutenbergVisibleCount}; сузь запрос или открой следующие результаты.`
+        : "";
+      status.textContent = `Найдено записей: ${total}.${more}`;
+      renderGutenbergResults();
+      await loadGutenbergDetails(0, gutenbergVisibleCount, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error("BOOKLY: поиск в Project Gutenberg не удался.", error);
+      status.textContent = error instanceof Error ? error.message : "Не удалось выполнить поиск Project Gutenberg.";
+    }
+  }
+
+  function startGutenbergManualImport(gutenbergId) {
+    const item = gutenbergSearchItems.find(result => result.gutenbergId === gutenbergId);
+    if (!item?.details) return;
+    const existingBook = getBook(item.id);
+    if (existingBook) {
+      openReader(existingBook.id, "read");
+      return;
+    }
+    if (!item.details.rightsConfirmed || !item.details.preferredFormat) return;
+    pendingGutenbergImport = item;
+    window.open(item.details.pageUrl, "_blank", "noopener,noreferrer");
+    document.getElementById("gutenberg-search-status").textContent =
+      `На странице Project Gutenberg скачай доступный ${item.details.preferredFormat.label}, затем вернись и нажми «Загрузить книгу».`;
+    showToast("После скачивания выбери файл, чтобы сохранить его в BOOKLY.");
   }
 
   function closeReader() {
+    readerLoadToken += 1;
+    if (gutenbergSearchController) gutenbergSearchController.abort();
+    gutenbergSearchController = null;
+    pendingGutenbergImport = null;
+    if (readerLayoutTimer) clearTimeout(readerLayoutTimer);
     stopReaderActivity();
     stopSpeech();
     document.getElementById("reader-screen").hidden = true;
@@ -1279,6 +2139,14 @@
     document.querySelector(".mobile-nav").hidden = false;
     document.body.classList.remove("reader-open");
     navigate("book");
+  }
+
+  async function importReaderBook(file, bookId) {
+    const book = getBook(bookId);
+    if (!book) throw new Error("Книга каталога не найдена.");
+    const documentRecord = await parseReaderUpload(file, book);
+    await saveReaderDocument(documentRecord);
+    return documentRecord;
   }
 
   function moveReaderPage(direction) {
@@ -1957,19 +2825,28 @@
   function renderBookDetail() {
     const book = selectedBook || books[0];
     const custom = state.customReviews[book.id] || [];
-    const reviews = custom.length ? custom : [
+    const reviews = custom.length ? custom : book.isGutenberg ? [] : [
       { name: "Полина Смирнова", initials: "П", text: `«${book.title}» — книга, в которой хочется задержаться. Я отметила столько красивых фраз, что скоро буду перечитывать заметки отдельно от самой книги.`, rating: book.rating, tone: "lilac" },
       { name: "Артём Лебедев", initials: "А", text: "Удивительно цельное впечатление. История остаётся с тобой и после последней страницы — именно за этим я и люблю чтение.", rating: 4.5, tone: "peach" }
     ];
+    const ownerKey = readingStatsUserKey(activeAccount);
+    const ownReview = custom.find(review => review.ownerKey === ownerKey);
+    const bookRating = getBookRating(book);
     const comments = state.comments[book.id] || [];
     const activeShelf = shelfOf(book.id);
+    const cover = book.cover
+      ? `<img class="detail-cover" src="${escapeHTML(book.cover)}" alt="Обложка книги «${escapeHTML(book.title)}»">`
+      : `<div class="detail-cover detail-cover-fallback" aria-label="Обложка не предоставлена"><span>BOOKLY READER</span><strong>${escapeHTML(book.title)}</strong><small>${escapeHTML(book.author)}</small></div>`;
+    const rating = Number.isFinite(bookRating)
+      ? `<div class="detail-rating"><span>${"★".repeat(Math.round(bookRating))}${"☆".repeat(5 - Math.round(bookRating))}</span><strong>${bookRating.toFixed(1)}</strong><small>на основе отзывов читателей</small></div>`
+      : "";
     document.getElementById("book-detail").innerHTML = `
-      <button class="back-link" id="back-catalog">← <span>Вернуться к каталогу</span></button>
+      <button class="back-link" id="back-catalog">← <span>${book.isGutenberg ? "Вернуться к моим полкам" : "Вернуться к каталогу"}</span></button>
       <div class="detail-hero">
-        <img class="detail-cover" src="${escapeHTML(book.cover)}" alt="Обложка книги «${escapeHTML(book.title)}»">
-        <div class="detail-info"><span class="detail-genre">${escapeHTML(book.genre)}</span><h1>${escapeHTML(book.title)}</h1><p class="detail-author">автор <strong>${escapeHTML(book.author)}</strong> · ${book.year}</p>
-          <div class="detail-rating"><span>★★★★★</span><strong>${book.rating.toFixed(1)}</strong><small>на основе отзывов читателей</small></div>
-          <p class="detail-description">${escapeHTML(book.description)}</p>
+        ${cover}
+        <div class="detail-info"><span class="detail-genre">${escapeHTML(book.genre)}</span><h1>${escapeHTML(book.title)}</h1><p class="detail-author">автор <strong>${escapeHTML(book.author)}</strong>${book.year ? ` · ${book.year}` : ""}</p>
+          ${rating}
+          <p class="detail-description">${escapeHTML(book.description || (book.isGutenberg ? "Полный текст сохранён в локальной библиотеке BOOKLY. Оригинальная запись и сведения о правах доступны на странице Project Gutenberg." : ""))}</p>
         <div class="detail-actions"><select class="shelf-select" id="detail-shelf" aria-label="Переместить книгу на полку"><option value="" ${!activeShelf ? "selected" : ""}>＋ Добавить на полку</option><option value="reading" ${activeShelf === "reading" ? "selected" : ""}>Читаю</option><option value="want" ${activeShelf === "want" ? "selected" : ""}>Хочу прочитать</option><option value="read" ${activeShelf === "read" ? "selected" : ""}>Прочитано</option></select><button class="button button-outline" id="write-review">✦ Написать рецензию</button>
           ${book.authorId ? `<button class="plain-link detail-collection-link" id="detail-author-link">Коллекция автора ↗</button>` : ""}
           ${book.seriesId ? `<button class="plain-link detail-collection-link" id="detail-series-link">Серия: ${escapeHTML(series.find(item => item.id === book.seriesId)?.name || "")} ↗</button>` : ""}
@@ -1982,10 +2859,26 @@
         </div>
       </div>
       <div class="detail-discussion">
-        <div class="detail-panel card"><h2>Читательские отзывы <span class="subtle">(${reviews.length})</span></h2>${reviews.map(review => `<div class="review-row"><div class="review-top"><span class="avatar ${review.tone ? `avatar-${review.tone}` : ""}">${escapeHTML(review.initials || "А")}</span><div><strong>${escapeHTML(review.name || state.user.name)}</strong><small>★★★★★ &nbsp; ${Number(review.rating || book.rating).toFixed(1)}</small></div></div><p>${escapeHTML(review.text)}</p></div>`).join("")}</div>
+        <div class="detail-panel card"><h2>Читательские отзывы <span class="subtle">(${reviews.length})</span></h2>
+          <form class="book-review-form" id="book-review-form">
+            <label>Твоя оценка</label>
+            <div class="book-review-stars" role="radiogroup" aria-label="Оценка от 1 до 5 звёзд">
+              ${[1, 2, 3, 4, 5].map(value => `<button type="button" role="radio" data-review-rating="${value}" aria-checked="${Number(ownReview?.rating) === value}" aria-label="${value} ${pluralize(value, ["звезда", "звезды", "звёзд"])}" class="${Number(ownReview?.rating) >= value ? "selected" : ""}">★</button>`).join("")}
+            </div>
+            <textarea id="book-review-text" maxlength="280" rows="3" placeholder="Коротко расскажи, что думаешь о книге…" required>${escapeHTML(ownReview?.text || "")}</textarea>
+            <div class="book-review-form-footer"><small>До 280 символов</small><button class="button button-dark" type="submit">${ownReview ? "Обновить отзыв" : "Сохранить отзыв"}</button></div>
+          </form>
+          ${reviews.map(review => {
+            const score = Number(review.rating || bookRating);
+            const stars = Number.isFinite(score) ? Math.max(0, Math.min(5, Math.round(score))) : 0;
+            return `<div class="review-row"><div class="review-top"><span class="avatar ${review.tone ? `avatar-${review.tone}` : ""}">${escapeHTML(review.initials || "А")}</span><div><strong>${escapeHTML(review.name || state.user.name)}</strong><small>${stars ? `${"★".repeat(stars)}${"☆".repeat(5 - stars)} &nbsp; ${score.toFixed(1)}` : "Отзыв"}</small></div></div><p>${escapeHTML(review.text)}</p></div>`;
+          }).join("") || `<p class="subtle">Пока нет отзывов об этой книге.</p>`}</div>
         <div class="detail-panel card"><h2>Обсуждение <span class="subtle">(${comments.length})</span></h2><div class="comment-list">${comments.map(comment => `<div class="comment-item"><strong>${escapeHTML(comment.name || "Читатель")}</strong><p>${escapeHTML(comment.text)}</p></div>`).join("") || `<p class="subtle">Начни разговор об этой книге.</p>`}</div><form class="comment-form" id="comment-form"><input id="comment-input" maxlength="240" placeholder="Написать комментарий..." required><button type="submit">Отправить</button></form></div>
       </div>`;
-    document.getElementById("back-catalog").addEventListener("click", () => navigate("catalog", true));
+    document.getElementById("back-catalog").addEventListener("click", () => {
+      if (book.isGutenberg) navigate("shelves", true);
+      else navigate("catalog", true);
+    });
     const authorLink = document.getElementById("detail-author-link");
     if (authorLink) authorLink.addEventListener("click", () => {
       catalogMode = "authors";
@@ -2014,6 +2907,35 @@
       document.getElementById("post-text").value = "";
       document.getElementById("post-dialog").showModal();
       document.getElementById("post-text").focus();
+    });
+    let selectedRating = Number(ownReview?.rating) || 0;
+    document.querySelectorAll("[data-review-rating]").forEach(button => button.addEventListener("click", () => {
+      selectedRating = Number(button.dataset.reviewRating);
+      document.querySelectorAll("[data-review-rating]").forEach(star => {
+        const selected = Number(star.dataset.reviewRating) <= selectedRating;
+        star.classList.toggle("selected", selected);
+        star.setAttribute("aria-checked", String(Number(star.dataset.reviewRating) === selectedRating));
+      });
+    }));
+    document.getElementById("book-review-form").addEventListener("submit", event => {
+      event.preventDefault();
+      const text = document.getElementById("book-review-text").value.trim();
+      if (!selectedRating) return showToast("Поставь оценку от 1 до 5 звёзд.");
+      if (!text) return showToast("Добавь короткий отзыв о книге.");
+      state.customReviews[book.id] ||= [];
+      const review = {
+        ownerKey,
+        name: state.user.name,
+        initials: state.user.name.trim().charAt(0).toLocaleUpperCase("ru"),
+        text,
+        rating: selectedRating
+      };
+      const existingIndex = state.customReviews[book.id].findIndex(item => item.ownerKey === ownerKey);
+      if (existingIndex >= 0) state.customReviews[book.id][existingIndex] = review;
+      else state.customReviews[book.id].unshift(review);
+      saveState();
+      renderBookDetail();
+      showToast("Оценка и отзыв сохранены.");
     });
     document.getElementById("comment-form").addEventListener("submit", event => {
       event.preventDefault();
@@ -2237,7 +3159,8 @@
   }
 
   function populatePostBookOptions() {
-    document.getElementById("post-book").innerHTML = books.map(book => `<option value="${book.id}">${escapeHTML(book.title)} — ${escapeHTML(book.author)}</option>`).join("");
+    const availableBooks = [...books, ...getUserGutenbergBooks()];
+    document.getElementById("post-book").innerHTML = availableBooks.map(book => `<option value="${book.id}">${escapeHTML(book.title)} — ${escapeHTML(book.author)}</option>`).join("");
   }
 
   function openPostDialog() {
@@ -2253,12 +3176,73 @@
   document.querySelectorAll("[data-catalog-mode]").forEach(button => button.addEventListener("click", () => openCatalogMode(button.dataset.catalogMode)));
   document.getElementById("book-search").addEventListener("input", renderCatalog);
   document.getElementById("reader-back").addEventListener("click", closeReader);
+  document.getElementById("theme-toggle").addEventListener("click", () => {
+    state.appTheme = state.appTheme === "dark" ? "light" : "dark";
+    applyAppTheme();
+    saveState();
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") pauseReaderActivity();
     else startReaderActivity();
   });
   window.addEventListener("pagehide", pauseReaderActivity);
   window.addEventListener("resize", scheduleReaderRepagination);
+  document.getElementById("gutenberg-search-form").addEventListener("submit", event => {
+    event.preventDefault();
+    searchGutenbergBooks(document.getElementById("gutenberg-search-query").value);
+  });
+  document.getElementById("gutenberg-more").addEventListener("click", async () => {
+    if (!gutenbergSearchController || gutenbergSearchController.signal.aborted) {
+      gutenbergSearchController = new AbortController();
+    }
+    const startIndex = gutenbergVisibleCount;
+    gutenbergVisibleCount = Math.min(gutenbergSearchItems.length, startIndex + GUTENBERG_INITIAL_RESULT_LIMIT);
+    renderGutenbergResults();
+    await loadGutenbergDetails(startIndex, gutenbergVisibleCount, gutenbergSearchController.signal);
+  });
+  document.querySelectorAll("[data-reader-upload]").forEach(button => button.addEventListener("click", () => {
+    document.getElementById("reader-import-file").click();
+  }));
+  document.getElementById("reader-import-file").addEventListener("change", async event => {
+    const fileInput = event.currentTarget;
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    const bookId = selectedBook?.id;
+    const button = document.getElementById("reader-upload-button");
+    const status = document.getElementById("reader-import-status");
+    button.disabled = true;
+    status.textContent = `Обрабатываю файл «${file.name}» в браузере…`;
+    try {
+      if (pendingGutenbergImport) {
+        const extension = file.name.split(".").pop().toLocaleLowerCase("en-US");
+        const supportedFormat = pendingGutenbergImport.details.acquisitions
+          .some(format => format.kind === extension);
+        if (!supportedFormat) throw new Error("Выбери EPUB или TXT в формате, доступном на странице этой книги.");
+        const book = createGutenbergBookRecord(pendingGutenbergImport);
+        const documentRecord = await parseReaderUpload(file, book);
+        await saveReaderDocument(documentRecord);
+        saveGutenbergBookToLibrary(book);
+        pendingGutenbergImport = null;
+        document.getElementById("gutenberg-search-status").textContent = "";
+        showToast("Книга сохранена в библиотеку BOOKLY.");
+        await openReader(book.id, "read");
+      } else {
+        await importReaderBook(file, bookId);
+        showToast("Полный текст сохранён в локальной библиотеке.");
+        if (bookId && !document.getElementById("reader-screen").hidden && selectedBook?.id === bookId) {
+          await openReader(bookId, "read");
+        }
+      }
+    } catch (error) {
+      console.error("BOOKLY: импорт книги не удался.", error);
+      const message = error instanceof Error ? error.message : "Не удалось импортировать книгу.";
+      status.textContent = message;
+      showToast(message);
+    } finally {
+      button.disabled = false;
+      fileInput.value = "";
+    }
+  });
   document.getElementById("reader-page-jump").addEventListener("submit", event => {
     event.preventDefault();
     const pageNumber = Number(document.getElementById("reader-page-input").value);
@@ -2609,6 +3593,7 @@
     saveState(); renderProfile(); document.getElementById("genre-dialog").close(); showToast("Любимый жанр добавлен.");
   });
 
+  applyAppTheme();
   renderGenreControls();
   renderCatalog();
   renderFeed();
