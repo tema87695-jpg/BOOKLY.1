@@ -271,21 +271,32 @@
           <button class="active" id="reader-mode-read">READ</button>
           <button id="reader-mode-listen">LISTEN</button>
         </div>
-        <button class="reader-tool-button" id="reader-toc-toggle">Оглавление</button>
+        <button class="reader-tool-button" id="reader-toc-toggle">Закладки</button>
         <button class="reader-tool-button" id="reader-settings-toggle" aria-label="Настройки чтения">Aa</button>
       </div>
     </header>
     <div class="reader-workspace">
       <aside class="reader-side-panel reader-toc" id="reader-toc" hidden>
-        <p class="reader-panel-label">ОГЛАВЛЕНИЕ</p>
-        <div id="reader-chapter-list"></div>
-        <p class="reader-panel-label reader-bookmarks-label">ЗАКЛАДКИ</p>
+        <p class="reader-panel-label">ЗАКЛАДКИ</p>
         <div id="reader-bookmark-list"></div>
       </aside>
-      <main class="reader-main">
-        <div class="reader-status"><span id="reader-chapter-status"></span><span id="reader-page-status"></span></div>
+      <div class="reader-unavailable" id="reader-unavailable" role="status" hidden>
+        <span class="reader-unavailable-mark">BOOKLY READER</span>
+        <h2>Полный текст недоступен</h2>
+        <p>В каталоге есть описание книги, но её полный текст не загружен. Ридер не будет подменять его демонстрационным или выдуманным содержимым.</p>
+      </div>
+      <main class="reader-main" id="reader-main">
+        <div class="reader-status">
+          <span id="reader-chapter-status"></span>
+          <form class="reader-page-jump" id="reader-page-jump" novalidate>
+            <label for="reader-page-input">Страница</label>
+            <input id="reader-page-input" type="number" min="1" step="1" value="1" aria-label="Номер страницы">
+            <span id="reader-page-status"></span>
+            <button type="submit" aria-label="Перейти к странице">↵</button>
+          </form>
+        </div>
         <article class="reader-paper" id="reader-paper">
-          <p class="reader-demo-note">ДЕМОНСТРАЦИОННЫЙ ТЕКСТ BOOKLY · НЕ ОРИГИНАЛЬНЫЙ ТЕКСТ КНИГИ</p>
+          <p class="reader-source-note" id="reader-source-note">ПОЛНЫЙ ТЕКСТ КНИГИ</p>
           <h1 id="reader-chapter-title"></h1>
           <div class="reader-page-text" id="reader-page-text"></div>
         </article>

@@ -195,30 +195,6 @@
     book.cover = source || `https://books.google.com/books/content?vid=ISBN${isbn}&printsec=frontcover&img=1&zoom=1&source=gbs_api`;
   });
 
-  const readerSampleChapters = [
-    {
-      title: "Зал, где тихо",
-      pages: [
-        "Вечером город становился медленнее. В витринах гасли вывески, автобусы увозили последние разговоры, и только в окнах старой библиотеки оставался мягкий свет.\n\nМира задержалась у двери, хотя давно собиралась идти домой. В кармане лежал ключ, найденный утром между страницами книги без обложки. На нём не было ни номера, ни имени — только маленькая выемка в форме листа.",
-        "Внутри пахло бумагой и дождём. За стойкой никого не оказалось, но на столе стояла чашка с ещё тёплым чаем. Мира положила ключ рядом и услышала, как где-то в глубине здания перевернули страницу.\n\nОна не испугалась. Странное спокойствие иногда приходит раньше объяснения. На ближайшей полке одна книга была выдвинута чуть дальше остальных, словно ждала, когда её заметят."
-      ]
-    },
-    {
-      title: "Письмо на полях",
-      pages: [
-        "Книга оказалась тонкой, в серой ткани. На полях кто-то оставил карандашные заметки: короткие вопросы, даты и рисунок маленькой лодки. Почерк менялся от страницы к странице, но в каждой записи повторялось одно слово — «позже».\n\nМира открыла середину. Между листами лежал сложенный вчетверо листок. На нём было написано: «Если ты нашла ключ, значит, уже выбрала не торопиться».",
-        "Она перечитала записку и посмотрела на пустые столы. Ни имени, ни подписи. Только едва заметный след чернил у края, будто автор передумал в последний момент.\n\nВместо того чтобы искать разгадку, Мира села у окна. За стеклом дождь собирал на асфальте отражения фонарей. Иногда правильный вопрос не открывает дверь, а помогает заметить, что ты уже внутри."
-      ]
-    },
-    {
-      title: "Утро без спешки",
-      pages: [
-        "Когда библиотека закрылась, ключ всё ещё лежал на столе. Мира взяла его с собой, решив вернуться утром и спросить у библиотекаря. На улице дождь закончился, и воздух стал прозрачным, будто ночь вымыла из города лишний шум.\n\nДома она положила записку на подоконник. Утром там лежал тот же листок, но рядом появился новый рисунок — открытая дверь.",
-        "На следующий день Мира снова пришла в библиотеку. Библиотекарь узнал ключ и улыбнулся: он открывал шкаф с книгами, которые читатели оставляли друг другу без имён.\n\nВнутри нашлась чистая тетрадь. Мира написала на первой странице несколько строк о тихом вечере, о городе после дождя и о незнакомце, который однажды оставит здесь свою историю. Потом закрыла тетрадь и вернулась домой — уже не торопясь."
-      ]
-    }
-  ];
-
   const seedPosts = [
     { id: "p1", kind: "review", bookId: "midnight-library", author: "Анастасия Волкова", initials: "А", tone: "sage", time: "2 часа назад", text: "Эта книга пришла ко мне именно тогда, когда была нужна. Не про то, что все решения правильные, а про то, что жизнь — не одна дверь. Иногда достаточно просто посмотреть на неё с другого угла.", likes: 24, liked: false, comments: 5 },
     { id: "p2", kind: "quote", bookId: "little-life", author: "Даша Белова", initials: "Д", tone: "peach", time: "4 часа назад", text: "«Нам не нужно быть счастливыми, чтобы быть счастливыми друг с другом». Некоторые строки остаются с тобой надолго.", likes: 18, liked: true, comments: 3 },
@@ -259,6 +235,9 @@
   let readerLastActivityAt = 0;
   let readerPageActiveMs = 0;
   let readerCurrentPageKey = "";
+  let readerText = "";
+  let readerPages = [];
+  let readerLayoutTimer = null;
 
   function initialState() {
     return {
@@ -445,7 +424,7 @@
     }, []) : [];
     const pagesRead = Array.isArray(saved.pagesRead) ? saved.pagesRead.filter(item =>
       item && getBook(item.bookId) && Number.isInteger(item.pageNumber) &&
-      item.pageNumber >= 1 && item.pageNumber <= getReaderPageCount() && isDateKey(item.readAt)
+      item.pageNumber >= 1 && isDateKey(item.readAt)
     ).map(item => ({ bookId: item.bookId, pageNumber: item.pageNumber, readAt: item.readAt })).filter((item, index, list) =>
       list.findIndex(entry => entry.bookId === item.bookId && entry.pageNumber === item.pageNumber) === index
     ) : [];
@@ -969,19 +948,116 @@
   let assistantIsListening = false;
   let assistantIsSpeaking = false;
 
+  function paginateReaderRanges(text, maxHeight, measureHeight, initialCharLimit) {
+    const ranges = [];
+    let start = 0;
+    let estimate = Math.max(1, Math.floor(initialCharLimit));
+
+    while (start < text.length) {
+      let low = start;
+      let high = Math.min(text.length, start + estimate);
+      let highFits = measureHeight(text.slice(start, high)) <= maxHeight;
+
+      while (highFits && high < text.length) {
+        low = high;
+        high = Math.min(text.length, start + Math.max(high - start + 1, (high - start) * 2));
+        highFits = measureHeight(text.slice(start, high)) <= maxHeight;
+      }
+
+      let best = highFits ? high : low;
+      if (!highFits) {
+        let left = low + 1;
+        let right = high - 1;
+        while (left <= right) {
+          const middle = Math.floor((left + right) / 2);
+          if (measureHeight(text.slice(start, middle)) <= maxHeight) {
+            best = middle;
+            left = middle + 1;
+          } else {
+            right = middle - 1;
+          }
+        }
+      }
+
+      let end = best;
+      if (end < text.length) {
+        let boundary = end;
+        while (boundary > start && !/\s/.test(text.charAt(boundary - 1))) boundary -= 1;
+        if (boundary > start) end = boundary;
+      }
+      if (end <= start) end = Math.min(text.length, start + 1);
+      ranges.push({ start, end });
+      start = end;
+      estimate = Math.max(1, end - ranges[ranges.length - 1].start);
+    }
+
+    return ranges;
+  }
+
+  function paginateReaderText(text) {
+    if (!text.length) return [];
+    const content = document.getElementById("reader-page-text");
+    const styles = window.getComputedStyle(content);
+    const width = content.clientWidth;
+    const maxHeight = content.clientHeight;
+    if (!width || !maxHeight) throw new Error("Reader page dimensions are unavailable.");
+
+    const fontSize = Number.parseFloat(styles.fontSize) || state.readerSettings.fontSize;
+    const lineHeight = Number.parseFloat(styles.lineHeight) || fontSize * state.readerSettings.lineHeight;
+    const approximateCharacters = Math.max(1, Math.floor((maxHeight / lineHeight) * (width / (fontSize * 0.55))));
+    const probe = document.createElement("div");
+    probe.className = "reader-page-text";
+    probe.style.position = "fixed";
+    probe.style.top = "0";
+    probe.style.left = "-10000px";
+    probe.style.width = `${width}px`;
+    probe.style.height = "auto";
+    probe.style.flex = "none";
+    probe.style.minHeight = "0";
+    probe.style.maxHeight = "none";
+    probe.style.overflow = "visible";
+    probe.style.visibility = "hidden";
+    probe.style.font = styles.font;
+    document.body.appendChild(probe);
+
+    let ranges;
+    try {
+      ranges = paginateReaderRanges(text, maxHeight, candidate => {
+        probe.innerHTML = candidate.split(/\n{2,}/).map(paragraph => `<p>${escapeHTML(paragraph)}</p>`).join("");
+        return probe.scrollHeight;
+      }, approximateCharacters);
+    } finally {
+      probe.remove();
+    }
+    return ranges.map(range => ({
+      startOffset: range.start,
+      endOffset: range.end,
+      text: text.slice(range.start, range.end)
+    }));
+  }
+
+  function getReaderPageIndexForOffset(offset) {
+    if (!readerPages.length) return 0;
+    const safeOffset = Math.max(0, Math.min(Number(offset) || 0, Math.max(0, readerText.length - 1)));
+    const pageIndex = readerPages.findIndex(page => safeOffset >= page.startOffset && safeOffset < page.endOffset);
+    return pageIndex < 0 ? readerPages.length - 1 : pageIndex;
+  }
+
   function getReaderLocation(bookId) {
     const saved = state.readerProgress[bookId];
-    const chapterIndex = Number.isInteger(saved?.chapterIndex) ? Math.min(Math.max(saved.chapterIndex, 0), readerSampleChapters.length - 1) : 0;
-    const pageIndex = Number.isInteger(saved?.pageIndex) ? Math.min(Math.max(saved.pageIndex, 0), readerSampleChapters[chapterIndex].pages.length - 1) : 0;
-    return { chapterIndex, pageIndex };
+    const offset = Number.isInteger(saved?.offset)
+      ? Math.max(0, Math.min(saved.offset, Math.max(0, readerText.length - 1)))
+      : 0;
+    const pageIndex = getReaderPageIndexForOffset(offset);
+    return { pageIndex, offset };
   }
 
   function getReaderPageCount() {
-    return readerSampleChapters.reduce((count, chapter) => count + chapter.pages.length, 0);
+    return readerPages.length;
   }
 
-  function getReaderPageNumber(chapterIndex, pageIndex) {
-    return readerSampleChapters.slice(0, chapterIndex).reduce((count, chapter) => count + chapter.pages.length, 0) + pageIndex + 1;
+  function getReaderPageNumber(pageIndex) {
+    return pageIndex + 1;
   }
 
   function flushReaderActivity() {
@@ -1015,11 +1091,11 @@
   }
 
   function startReaderActivity() {
-    if (document.getElementById("reader-screen").hidden || document.visibilityState === "hidden") return;
+    if (document.getElementById("reader-screen").hidden || document.visibilityState === "hidden" || !readerPages.length) return;
     if (readerActivityTimer) clearInterval(readerActivityTimer);
     if (!readerCurrentPageKey && selectedBook) {
       const location = getReaderLocation(selectedBook.id);
-      readerCurrentPageKey = `${selectedBook.id}:${getReaderPageNumber(location.chapterIndex, location.pageIndex)}`;
+      readerCurrentPageKey = `${selectedBook.id}:${getReaderPageNumber(location.pageIndex)}`;
       readerPageActiveMs = 0;
     }
     readerClockRunning = true;
@@ -1041,12 +1117,12 @@
   }
 
   function renderReader() {
-    if (!selectedBook) return;
+    if (!selectedBook || !readerPages.length) return;
     const bookId = selectedBook.id;
     const location = getReaderLocation(bookId);
-    const chapter = readerSampleChapters[location.chapterIndex];
+    const page = readerPages[location.pageIndex];
     const pageCount = getReaderPageCount();
-    const pageNumber = getReaderPageNumber(location.chapterIndex, location.pageIndex);
+    const pageNumber = getReaderPageNumber(location.pageIndex);
     const pageKey = `${bookId}:${pageNumber}`;
     if (readerCurrentPageKey !== pageKey) {
       if (readerCurrentPageKey) {
@@ -1059,33 +1135,32 @@
     const percent = Math.round(pageNumber / pageCount * 100);
     const bookmarks = Array.isArray(state.readerBookmarks[bookId]) ? state.readerBookmarks[bookId] : [];
     document.getElementById("reader-book-title").textContent = selectedBook.title;
-    document.getElementById("reader-chapter-status").textContent = `Глава ${location.chapterIndex + 1} · ${chapter.title}`;
-    document.getElementById("reader-page-status").textContent = `Страница ${pageNumber} из ${pageCount}`;
-    document.getElementById("reader-chapter-title").textContent = chapter.title;
-    document.getElementById("reader-page-text").innerHTML = chapter.pages[location.pageIndex].split(/\n\n+/).map(paragraph => `<p>${escapeHTML(paragraph)}</p>`).join("");
+    document.getElementById("reader-chapter-status").textContent = "Полный текст книги";
+    document.getElementById("reader-page-status").textContent = `из ${pageCount}`;
+    document.getElementById("reader-page-input").value = pageNumber;
+    document.getElementById("reader-page-input").max = pageCount;
+    document.getElementById("reader-chapter-title").textContent = "Текст книги";
+    document.getElementById("reader-page-text").innerHTML = page.text.split(/\n\n+/).map(paragraph => `<p>${escapeHTML(paragraph)}</p>`).join("");
     document.getElementById("reader-progress-fill").style.width = `${percent}%`;
     document.getElementById("reader-progress-label").textContent = `${percent}% прочитано`;
     document.getElementById("reader-prev").disabled = pageNumber === 1;
     document.getElementById("reader-next").disabled = pageNumber === pageCount;
-    const isBookmarked = bookmarks.some(mark => mark.chapterIndex === location.chapterIndex && mark.pageIndex === location.pageIndex);
     const bookmarkButton = document.getElementById("reader-bookmark");
+    const isBookmarked = bookmarks.some(mark => mark && mark.offset === page.startOffset);
     bookmarkButton.textContent = isBookmarked ? "✓ Закладка добавлена" : "＋ Закладка";
     bookmarkButton.setAttribute("aria-pressed", String(isBookmarked));
-    document.getElementById("reader-chapter-list").innerHTML = readerSampleChapters.map((item, index) => `<button class="reader-toc-link ${index === location.chapterIndex ? "active" : ""}" data-reader-chapter="${index}"><span>0${index + 1}</span>${escapeHTML(item.title)}</button>`).join("");
-    document.getElementById("reader-chapter-list").querySelectorAll("[data-reader-chapter]").forEach(button => button.addEventListener("click", () => {
-      stopSpeech();
-      saveReaderLocation(Number(button.dataset.readerChapter), 0);
-      renderReader();
-    }));
-    document.getElementById("reader-bookmark-list").innerHTML = bookmarks.length
-      ? bookmarks.map((mark, index) => `<button class="reader-bookmark-link" data-reader-bookmark="${index}"><span>${escapeHTML(readerSampleChapters[mark.chapterIndex]?.title || "Глава")}</span>Страница ${getReaderPageNumber(mark.chapterIndex, mark.pageIndex)}<i>→</i></button>`).join("")
+
+    const pageBookmarks = bookmarks.map((mark, index) => ({
+      index,
+      pageIndex: Number.isInteger(mark?.offset) ? getReaderPageIndexForOffset(mark.offset) : -1
+    })).filter(mark => mark.pageIndex >= 0);
+    document.getElementById("reader-bookmark-list").innerHTML = pageBookmarks.length
+      ? pageBookmarks.map(mark => `<button class="reader-bookmark-link" data-reader-bookmark="${mark.index}"><span>Страница ${mark.pageIndex + 1}</span><i>→</i></button>`).join("")
       : `<p class="reader-empty-note">Добавленные закладки появятся здесь.</p>`;
     document.getElementById("reader-bookmark-list").querySelectorAll("[data-reader-bookmark]").forEach(button => button.addEventListener("click", () => {
       const mark = bookmarks[Number(button.dataset.readerBookmark)];
-      if (!mark) return;
-      stopSpeech();
-      saveReaderLocation(mark.chapterIndex, mark.pageIndex);
-      renderReader();
+      if (!Number.isInteger(mark?.offset)) return;
+      goToReaderPage(getReaderPageIndexForOffset(mark.offset));
     }));
     document.getElementById("reader-paper").dataset.theme = state.readerSettings.theme;
     document.getElementById("reader-paper").style.setProperty("--reader-font-size", `${state.readerSettings.fontSize}px`);
@@ -1097,12 +1172,56 @@
     updateAudioStatus();
   }
 
-  function saveReaderLocation(chapterIndex, pageIndex) {
+  function saveReaderLocation(pageIndex) {
+    const page = readerPages[pageIndex];
+    if (!page || !selectedBook) return;
     flushReaderActivity();
     finishReaderPage();
     readerCurrentPageKey = "";
-    state.readerProgress[selectedBook.id] = { chapterIndex, pageIndex };
+    state.readerProgress[selectedBook.id] = { offset: page.startOffset };
     saveState();
+  }
+
+  function goToReaderPage(pageIndex) {
+    if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= readerPages.length) return;
+    stopSpeech();
+    saveReaderLocation(pageIndex);
+    renderReader();
+  }
+
+  function getBookReaderText(book) {
+    const suppliedTexts = window.BOOKLY_READER_TEXTS;
+    const suppliedText = suppliedTexts && typeof suppliedTexts === "object" ? suppliedTexts[book.id] : "";
+    const source = typeof book.fullText === "string" ? book.fullText : typeof suppliedText === "string" ? suppliedText : "";
+    return source.replace(/\r\n?/g, "\n");
+  }
+
+  function repaginateReaderAtOffset(offset) {
+    if (!selectedBook || !readerText) return;
+    flushReaderActivity();
+    finishReaderPage();
+    readerPages = paginateReaderText(readerText);
+    readerCurrentPageKey = "";
+    readerPageActiveMs = 0;
+    const pageIndex = getReaderPageIndexForOffset(offset);
+    if (readerPages[pageIndex]) {
+      state.readerProgress[selectedBook.id] = {
+        offset: Math.max(0, Math.min(Number(offset) || 0, Math.max(0, readerText.length - 1)))
+      };
+    }
+    saveState();
+    renderReader();
+  }
+
+  function scheduleReaderRepagination() {
+    if (!selectedBook || !readerText || document.getElementById("reader-screen").hidden) return;
+    const bookId = selectedBook.id;
+    const offset = getReaderLocation(selectedBook.id).offset;
+    if (readerLayoutTimer) clearTimeout(readerLayoutTimer);
+    readerLayoutTimer = setTimeout(() => {
+      readerLayoutTimer = null;
+      if (!document.getElementById("reader-screen").hidden && selectedBook?.id === bookId) repaginateReaderAtOffset(offset);
+    }, 120);
   }
 
   function openReader(bookId, mode) {
@@ -1116,13 +1235,39 @@
     document.querySelector(".mobile-nav").hidden = true;
     document.getElementById("reader-screen").hidden = false;
     document.body.classList.add("reader-open");
+    readerText = getBookReaderText(book);
+    const paper = document.getElementById("reader-paper");
+    paper.dataset.theme = state.readerSettings.theme;
+    paper.style.setProperty("--reader-font-size", `${state.readerSettings.fontSize}px`);
+    paper.style.setProperty("--reader-line-height", state.readerSettings.lineHeight);
+    document.getElementById("reader-unavailable").hidden = true;
+    document.getElementById("reader-main").hidden = false;
+    document.querySelector(".reader-top-actions").hidden = false;
+    readerPages = readerText.trim() ? paginateReaderText(readerText) : [];
+    const hasText = readerPages.length > 0;
+    document.getElementById("reader-book-title").textContent = book.title;
+    document.getElementById("reader-unavailable").hidden = hasText;
+    document.getElementById("reader-main").hidden = !hasText;
+    document.querySelector(".reader-top-actions").hidden = !hasText;
     document.getElementById("reader-audio").classList.toggle("hidden", mode !== "listen");
     document.getElementById("reader-mode-read").classList.toggle("active", mode !== "listen");
     document.getElementById("reader-mode-listen").classList.toggle("active", mode === "listen");
     document.getElementById("reader-toc").hidden = true;
     document.getElementById("reader-settings").hidden = true;
-    renderReader();
-    startReaderActivity();
+    if (hasText) {
+      renderReader();
+      startReaderActivity();
+      if (document.fonts?.ready) {
+        document.fonts.ready.then(() => {
+          if (!document.getElementById("reader-screen").hidden && selectedBook?.id === book.id) {
+            repaginateReaderAtOffset(getReaderLocation(book.id).offset);
+          }
+        });
+      }
+    } else {
+      readerCurrentPageKey = "";
+      updateAudioStatus();
+    }
     window.scrollTo({ top: 0 });
   }
 
@@ -1137,33 +1282,23 @@
   }
 
   function moveReaderPage(direction) {
+    if (!selectedBook) return;
     const location = getReaderLocation(selectedBook.id);
-    let chapterIndex = location.chapterIndex;
-    let pageIndex = location.pageIndex + direction;
-    if (pageIndex < 0 && chapterIndex > 0) {
-      chapterIndex -= 1;
-      pageIndex = readerSampleChapters[chapterIndex].pages.length - 1;
-    } else if (pageIndex >= readerSampleChapters[chapterIndex].pages.length && chapterIndex < readerSampleChapters.length - 1) {
-      chapterIndex += 1;
-      pageIndex = 0;
-    } else if (pageIndex < 0 || pageIndex >= readerSampleChapters[chapterIndex].pages.length) {
-      return;
-    }
-    stopSpeech();
-    saveReaderLocation(chapterIndex, pageIndex);
-    renderReader();
+    goToReaderPage(location.pageIndex + direction);
   }
 
   function toggleReaderBookmark() {
+    if (!selectedBook || !readerPages.length) return;
     const location = getReaderLocation(selectedBook.id);
+    const page = readerPages[location.pageIndex];
     state.readerBookmarks[selectedBook.id] ||= [];
     const bookmarks = state.readerBookmarks[selectedBook.id];
-    const existingIndex = bookmarks.findIndex(mark => mark.chapterIndex === location.chapterIndex && mark.pageIndex === location.pageIndex);
+    const existingIndex = bookmarks.findIndex(mark => mark && mark.offset === page.startOffset);
     if (existingIndex >= 0) {
       bookmarks.splice(existingIndex, 1);
       showToast("Закладка удалена.");
     } else {
-      bookmarks.push(location);
+      bookmarks.push({ offset: page.startOffset });
       showToast("Закладка сохранена.");
     }
     saveState();
@@ -1336,7 +1471,12 @@
       return;
     }
     const location = getReaderLocation(selectedBook.id);
-    const text = readerSampleChapters[location.chapterIndex].pages[location.pageIndex].replace(/\n+/g, " ");
+    const text = readerPages[location.pageIndex]?.text.replace(/\n+/g, " ");
+    if (!text) {
+      audioStatusMessage = "Текст для озвучивания недоступен";
+      updateAudioStatus();
+      return;
+    }
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.voice = getSelectedSpeechVoice();
     utterance.lang = utterance.voice?.lang || "ru-RU";
@@ -2118,6 +2258,16 @@
     else startReaderActivity();
   });
   window.addEventListener("pagehide", pauseReaderActivity);
+  window.addEventListener("resize", scheduleReaderRepagination);
+  document.getElementById("reader-page-jump").addEventListener("submit", event => {
+    event.preventDefault();
+    const pageNumber = Number(document.getElementById("reader-page-input").value);
+    if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > readerPages.length) {
+      showToast(`Укажи страницу от 1 до ${readerPages.length}.`);
+      return;
+    }
+    goToReaderPage(pageNumber - 1);
+  });
   document.getElementById("reader-mode-read").addEventListener("click", () => {
     stopSpeech();
     document.getElementById("reader-toc").hidden = true;
@@ -2152,11 +2302,13 @@
     document.getElementById("reader-font-label").textContent = `${state.readerSettings.fontSize} px`;
     document.getElementById("reader-paper").style.setProperty("--reader-font-size", `${state.readerSettings.fontSize}px`);
     saveState();
+    scheduleReaderRepagination();
   });
   document.getElementById("reader-line-height").addEventListener("change", event => {
     state.readerSettings.lineHeight = Number(event.target.value);
     document.getElementById("reader-paper").style.setProperty("--reader-line-height", state.readerSettings.lineHeight);
     saveState();
+    scheduleReaderRepagination();
   });
   document.querySelectorAll("[data-reader-theme]").forEach(button => button.addEventListener("click", () => {
     state.readerSettings.theme = button.dataset.readerTheme;
