@@ -334,6 +334,7 @@
         ).map(message => ({
           role: message.role,
           text: message.text,
+          source: ["demo", "provider", "system"].includes(message.source) ? message.source : "demo",
           recommendations: Array.isArray(message.recommendations)
             ? message.recommendations.filter(item => item && books.some(book => book.id === item.bookId)).map(item => ({ bookId: item.bookId, reason: String(item.reason || "") }))
             : [],
@@ -1239,7 +1240,13 @@
     const conversations = [...state.aiConversations].sort((first, second) => (second.updatedAt || "").localeCompare(first.updatedAt || ""));
     container.innerHTML = conversations.map(conversation => {
       const title = conversation.title || (getBook(conversation.bookId)?.title || "Новый разговор");
-      return `<button class="ai-conversation-item ${conversation.id === state.activeAIConversationId ? "active" : ""}" type="button" data-ai-conversation="${escapeHTML(conversation.id)}" title="${escapeHTML(title)}">${escapeHTML(title)}</button>`;
+      const lastMessage = [...conversation.messages].reverse().find(message => message.role === "user") || conversation.messages[conversation.messages.length - 1];
+      const preview = lastMessage ? lastMessage.text.replace(/\s+/g, " ").slice(0, 52) : "Новый разговор";
+      const updatedAt = Date.parse(conversation.updatedAt);
+      const date = Number.isFinite(updatedAt) ? new Date(updatedAt).toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) : "";
+      return `<button class="ai-conversation-item ${conversation.id === state.activeAIConversationId ? "active" : ""}" type="button" data-ai-conversation="${escapeHTML(conversation.id)}" title="${escapeHTML(title)}">
+        <strong>${escapeHTML(title)}</strong><time>${escapeHTML(date)}</time><small>${escapeHTML(preview)}</small>
+      </button>`;
     }).join("") || `<p class="ai-history-empty">Здесь появятся сохранённые разговоры.</p>`;
   }
 
@@ -1384,19 +1391,20 @@
         spoilersAllowed,
         signal
       });
-      if (typeof result === "string" && result.trim()) return { text: result.trim(), recommendations: [] };
+      if (typeof result === "string" && result.trim()) return { text: result.trim(), recommendations: [], source: "provider" };
       if (!result || typeof result.text !== "string" || !result.text.trim()) throw new Error("Провайдер вернул пустой или неверный ответ.");
       const recommendations = Array.isArray(result.recommendations) ? result.recommendations.map(item => {
         const bookId = typeof item === "string" ? item : item?.bookId;
         const catalogBook = getBook(bookId);
         return catalogBook ? { bookId: catalogBook.id, reason: String(item?.reason || "Выбрано из каталога BOOKLY.") } : null;
       }).filter(Boolean) : [];
-      return { text: result.text.trim(), recommendations };
+      return { text: result.text.trim(), recommendations, source: "provider" };
     }
-    return buildBooklyDemoResponse(prompt, getBook(conversation.bookId), spoilersAllowed);
+    return { ...buildBooklyDemoResponse(prompt, getBook(conversation.bookId), spoilersAllowed), source: "demo" };
   }
 
   function renderAssistantMessage(message) {
+    const speakerLabel = message.source === "provider" ? "BOOKLY · AI-ПРОВАЙДЕР" : message.source === "system" ? "BOOKLY · СИСТЕМА" : "BOOKLY · ДЕМО";
     const recommendations = (message.recommendations || []).map(item => {
       const book = getBook(item.bookId);
       if (!book) return "";
@@ -1410,7 +1418,7 @@
       ? `<div class="ai-spoiler-actions"><button type="button" data-ai-spoiler-safe>Без спойлеров</button><button type="button" data-ai-spoiler-confirm>Я готов(а) к спойлерам</button></div>`
       : "";
     return `<div class="ai-message ${message.role === "user" ? "from-user" : "from-assistant"}">
-      <span>${message.role === "user" ? "ТЫ" : "BOOKLY · ДЕМО"}</span>
+      <span>${message.role === "user" ? "ТЫ" : speakerLabel}</span>
       <p>${escapeHTML(message.text)}</p>
       ${recommendations ? `<div class="ai-recommendation-grid">${recommendations}</div>` : ""}
       ${spoilerActions}
@@ -1420,7 +1428,12 @@
   function renderBookAssistant() {
     const conversation = getActiveAssistantConversation();
     const book = getBook(conversation?.bookId);
+    const providerConnected = typeof window.BOOKLY_AI_PROVIDER === "function";
     assistantBookId = book?.id || "";
+    document.getElementById("ai-demo-status").textContent = providerConnected
+      ? "Подключён внешний AI-провайдер. Ответы и рекомендации зависят от его конфигурации."
+      : "Демо-режим: подключённого ИИ-сервиса нет. Рекомендации строятся только по каталогу BOOKLY.";
+    document.querySelector(".ai-demo-banner").classList.toggle("provider-connected", providerConnected);
     document.getElementById("ai-book-title").textContent = book ? `Обсудим «${book.title}»` : "BOOKLY AI";
     document.getElementById("ai-context-label").textContent = book ? `${book.author} · ${book.genre}` : "Подбор по каталогу и справка о книгах";
     document.getElementById("ai-context-book").value = book?.id || "";
@@ -1442,6 +1455,8 @@
     renderBookAssistant();
     document.getElementById("ai-settings-panel").hidden = true;
     document.querySelector(".bookly-ai-window").classList.remove("settings-open", "history-open");
+    document.getElementById("ai-settings-toggle").setAttribute("aria-expanded", "false");
+    document.getElementById("ai-history-toggle").setAttribute("aria-expanded", "false");
     const dialog = document.getElementById("book-ai-dialog");
     if (!dialog.open) dialog.showModal();
   }
@@ -1451,6 +1466,8 @@
     renderBookAssistant();
     document.getElementById("ai-settings-panel").hidden = true;
     document.querySelector(".bookly-ai-window").classList.remove("settings-open", "history-open");
+    document.getElementById("ai-settings-toggle").setAttribute("aria-expanded", "false");
+    document.getElementById("ai-history-toggle").setAttribute("aria-expanded", "false");
     const dialog = document.getElementById("book-ai-dialog");
     if (!dialog.open) dialog.showModal();
     document.getElementById("ai-input").focus();
@@ -1477,6 +1494,7 @@
       conversation.messages.push({
         role: "assistant",
         text: response.text,
+        source: response.source || "demo",
         recommendations: response.recommendations || [],
         requiresSpoilerConfirmation: Boolean(response.requiresSpoilerConfirmation),
         spoilerPrompt: response.spoilerPrompt || ""
@@ -1489,7 +1507,7 @@
     }).catch(error => {
       if (requestToken !== assistantRequestToken || error.name === "AbortError") return;
       console.error("BOOKLY AI: запрос не выполнен.", error);
-      conversation.messages.push({ role: "assistant", text: "Не удалось получить ответ от подключённого провайдера. Проверь его настройки и попробуй ещё раз." });
+      conversation.messages.push({ role: "assistant", text: "Не удалось получить ответ от подключённого провайдера. Проверь его настройки и попробуй ещё раз.", source: "system" });
       conversation.updatedAt = new Date().toISOString();
       saveState();
       renderBookAssistant();
@@ -1514,11 +1532,12 @@
       showToast("Распознавание речи недоступно. Можно написать вопрос.");
       return;
     }
-    if (assistantIsListening) {
+    if (assistantIsListening || assistantRecognition) {
       assistantRecognition?.stop();
       return;
     }
     const recognition = new Recognition();
+    let recognitionStatus = "";
     recognition.lang = "ru-RU";
     recognition.interimResults = false;
     recognition.continuous = false;
@@ -1529,7 +1548,8 @@
     recognition.onresult = event => {
       const transcript = Array.from(event.results).filter(result => result.isFinal).map(result => result[0].transcript).join(" ").trim();
       if (!transcript) {
-        setAssistantStatus("Не удалось распознать речь. Попробуй ещё раз или напиши вопрос.");
+        recognitionStatus = "Не удалось распознать речь. Попробуй ещё раз или напиши вопрос.";
+        setAssistantStatus(recognitionStatus);
         return;
       }
       document.getElementById("ai-input").value = transcript;
@@ -1540,17 +1560,20 @@
       assistantIsListening = false;
       assistantRecognition = null;
       if (event.error !== "aborted" && event.error !== "no-speech") {
-        setAssistantStatus(event.error === "not-allowed" ? "Нет разрешения на микрофон." : `Ошибка распознавания: ${event.error}.`);
+        recognitionStatus = event.error === "not-allowed" ? "Нет разрешения на микрофон." : `Ошибка распознавания: ${event.error}.`;
+        setAssistantStatus(recognitionStatus);
         showToast(event.error === "not-allowed" ? "Разреши доступ к микрофону в браузере." : "Не удалось распознать речь.");
       } else {
-        setAssistantStatus("Голосовой ввод остановлен.");
+        recognitionStatus = "Голосовой ввод остановлен.";
+        setAssistantStatus(recognitionStatus);
       }
       updateAssistantControls();
     };
     recognition.onend = () => {
       assistantIsListening = false;
       assistantRecognition = null;
-      if (!assistantIsProcessing && !assistantIsSpeaking) setAssistantStatus("Готов к разговору");
+      if (recognitionStatus) setAssistantStatus(recognitionStatus);
+      else if (!assistantIsProcessing && !assistantIsSpeaking) setAssistantStatus("Готов к разговору");
       else updateAssistantControls();
     };
     assistantRecognition = recognition;
@@ -1887,6 +1910,10 @@
     windowElement.classList.toggle("history-open", open);
     event.currentTarget.setAttribute("aria-expanded", String(open));
   });
+  document.getElementById("ai-history-close").addEventListener("click", () => {
+    document.querySelector(".bookly-ai-window").classList.remove("history-open");
+    document.getElementById("ai-history-toggle").setAttribute("aria-expanded", "false");
+  });
   document.getElementById("ai-settings-toggle").addEventListener("click", () => toggleAssistantSettings());
   document.getElementById("ai-settings-close").addEventListener("click", () => toggleAssistantSettings(false));
   document.getElementById("ai-conversation-list").addEventListener("click", event => {
@@ -1936,7 +1963,7 @@
       submitAssistantPrompt(message.spoilerPrompt, { addUser: false, spoilersAllowed: true });
     } else if (event.target.closest("[data-ai-spoiler-safe]")) {
       message.requiresSpoilerConfirmation = false;
-      conversation.messages.push({ role: "assistant", text: "Хорошо, без спойлеров. Могу обсудить жанр, описание или сведения об авторе из каталога." });
+      conversation.messages.push({ role: "assistant", text: "Хорошо, без спойлеров. Могу обсудить жанр, описание или сведения об авторе из каталога.", source: "demo" });
       conversation.updatedAt = new Date().toISOString();
       saveState();
       renderBookAssistant();
@@ -1954,6 +1981,10 @@
   document.getElementById("ai-mic-button").addEventListener("click", startAssistantListening);
   document.getElementById("ai-speak-toggle").addEventListener("click", toggleAssistantSpeechOutput);
   document.getElementById("ai-stop-speech").addEventListener("click", () => {
+    stopAssistantSpeech();
+    setAssistantStatus("Озвучивание остановлено.");
+  });
+  document.getElementById("ai-settings-stop-speech").addEventListener("click", () => {
     stopAssistantSpeech();
     setAssistantStatus("Озвучивание остановлено.");
   });
@@ -1980,6 +2011,16 @@
     state.aiSettings.pitch = Number(event.target.value);
     document.getElementById("ai-pitch-value").textContent = state.aiSettings.pitch.toFixed(2).replace(".", ",");
     saveState();
+  });
+  document.getElementById("book-ai-dialog").addEventListener("close", () => {
+    if (assistantRecognition) assistantRecognition.stop();
+    assistantRecognition = null;
+    assistantIsListening = false;
+    stopAssistantSpeech();
+    document.getElementById("ai-settings-panel").hidden = true;
+    document.querySelector(".bookly-ai-window").classList.remove("settings-open", "history-open");
+    document.getElementById("ai-settings-toggle").setAttribute("aria-expanded", "false");
+    document.getElementById("ai-history-toggle").setAttribute("aria-expanded", "false");
   });
   document.getElementById("genre-filter").addEventListener("change", event => {
     currentGenre = event.target.value;

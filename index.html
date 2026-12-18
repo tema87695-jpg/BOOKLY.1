@@ -326,7 +326,7 @@
       <aside class="ai-history-panel" id="ai-history-panel" aria-label="История разговоров">
         <div class="ai-history-brand"><span class="brand-mark">b<span>.</span></span><div><strong>BOOKLY</strong><small>КНИЖНЫЙ ПОМОЩНИК</small></div></div>
         <button class="ai-new-conversation" id="ai-new-conversation" type="button">＋ Новый разговор</button>
-        <p class="ai-panel-label">ИСТОРИЯ</p>
+        <div class="ai-panel-heading"><p class="ai-panel-label">ИСТОРИЯ</p><button class="ai-history-close" id="ai-history-close" type="button" aria-label="Закрыть историю">×</button></div>
         <div class="ai-conversation-list" id="ai-conversation-list"></div>
         <p class="ai-sidebar-note">История и предпочтения хранятся только в этом браузере.</p>
       </aside>
@@ -386,7 +386,7 @@
           <p class="ai-voice-note" id="ai-voice-note">Выбираю естественный русский голос, если он доступен в браузере.</p>
           <label class="ai-range-label">Скорость <output id="ai-rate-value">0,95×</output><input id="ai-rate" type="range" min="0.75" max="1.25" step="0.05" value="0.95"></label>
           <label class="ai-range-label">Высота голоса <output id="ai-pitch-value">1,00</output><input id="ai-pitch" type="range" min="0.85" max="1.15" step="0.05" value="1"></label>
-          <button class="ai-voice-test" id="ai-voice-test" type="button">▶ Проверить голос</button>
+          <div class="ai-voice-actions"><button class="ai-voice-test" id="ai-voice-test" type="button">▶ Проверить голос</button><button class="ai-voice-stop" id="ai-settings-stop-speech" type="button">Остановить</button></div>
           <p class="ai-settings-note">Голос зависит от установленных голосовых пакетов браузера и устройства. API-ключи в BOOKLY не хранятся.</p>
         </section>
       </aside>
