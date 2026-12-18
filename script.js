@@ -227,6 +227,7 @@
   ];
 
   const STORAGE_KEY = "bookly-state-v1";
+  const READING_STATS_KEY = "bookly-reading-stats-v1";
   const ADMIN_EMAIL = "admin@bookly.demo";
   const ADMIN_PASSWORD_HASH = "b4e0e7556f556413b2d02ea6a59a10532968fcbce34ae7b4e38da0007602247b";
   const genres = [...new Set(books.map(book => book.genre))];
@@ -238,6 +239,10 @@
   const SESSION_KEY = "bookly-demo-session-v1";
   let accounts = loadAccounts();
   let activeAccount = readActiveAccount(accounts);
+  let readingStatsByUser = loadReadingStatsByUser();
+  let readingStatsOwner = readingStatsUserKey(activeAccount);
+  let readingStats = normalizeReadingStats(readingStatsByUser[readingStatsOwner]);
+  let readingStatsStorageWarningShown = false;
   if (activeAccount) state.user.name = activeAccount.name;
   let currentPage = "feed";
   let currentShelf = "reading";
@@ -249,6 +254,11 @@
   let feedFilter = "all";
   let selectedBook = books.find(book => book.id === state.selectedBookId) || books[0];
   let toastTimer;
+  let readerActivityTimer = null;
+  let readerClockRunning = false;
+  let readerLastActivityAt = 0;
+  let readerPageActiveMs = 0;
+  let readerCurrentPageKey = "";
 
   function initialState() {
     return {
@@ -402,6 +412,80 @@
     }
   }
 
+  function readingStatsUserKey(account) {
+    return account && typeof account.email === "string" ? account.email.toLocaleLowerCase("en-US") : "guest";
+  }
+
+  function loadReadingStatsByUser() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(READING_STATS_KEY) || "{}");
+      return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
+    } catch (error) {
+      console.warn("BOOKLY: не удалось прочитать статистику чтения.", error);
+      return {};
+    }
+  }
+
+  function isDateKey(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const date = new Date(`${value}T00:00:00`);
+    const [year, month, day] = value.split("-").map(Number);
+    return !Number.isNaN(date.getTime()) && date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day;
+  }
+
+  function normalizeReadingStats(value) {
+    const saved = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    const completedBooks = Array.isArray(saved.completedBooks) ? saved.completedBooks.reduce((result, item) => {
+      if (!item || !getBook(item.bookId) || !isDateKey(item.date) || result.some(entry => entry.bookId === item.bookId)) return result;
+      const completedAt = typeof item.completedAt === "string" && !Number.isNaN(Date.parse(item.completedAt))
+        ? item.completedAt
+        : `${item.date}T12:00:00.000Z`;
+      result.push({ bookId: item.bookId, date: item.date, completedAt });
+      return result;
+    }, []) : [];
+    const pagesRead = Array.isArray(saved.pagesRead) ? saved.pagesRead.filter(item =>
+      item && getBook(item.bookId) && Number.isInteger(item.pageNumber) &&
+      item.pageNumber >= 1 && item.pageNumber <= getReaderPageCount() && isDateKey(item.readAt)
+    ).map(item => ({ bookId: item.bookId, pageNumber: item.pageNumber, readAt: item.readAt })).filter((item, index, list) =>
+      list.findIndex(entry => entry.bookId === item.bookId && entry.pageNumber === item.pageNumber) === index
+    ) : [];
+    const readingSecondsByDay = {};
+    if (saved.readingSecondsByDay && typeof saved.readingSecondsByDay === "object" && !Array.isArray(saved.readingSecondsByDay)) {
+      Object.entries(saved.readingSecondsByDay).forEach(([date, seconds]) => {
+        const amount = Number(seconds);
+        if (isDateKey(date) && Number.isFinite(amount) && amount >= 0) readingSecondsByDay[date] = Math.floor(amount);
+      });
+    }
+    const monthlyGoals = {};
+    if (saved.monthlyGoals && typeof saved.monthlyGoals === "object" && !Array.isArray(saved.monthlyGoals)) {
+      Object.entries(saved.monthlyGoals).forEach(([month, goal]) => {
+        const amount = Number(goal);
+        if (/^\d{4}-(0[1-9]|1[0-2])$/.test(month) && Number.isInteger(amount) && amount >= 1 && amount <= 100) {
+          monthlyGoals[month] = amount;
+        }
+      });
+    }
+    return { completedBooks, pagesRead, readingSecondsByDay, monthlyGoals };
+  }
+
+  function activateReadingStats(account) {
+    readingStatsOwner = readingStatsUserKey(account);
+    readingStats = normalizeReadingStats(readingStatsByUser[readingStatsOwner]);
+  }
+
+  function saveReadingStats() {
+    readingStatsByUser[readingStatsOwner] = readingStats;
+    try {
+      localStorage.setItem(READING_STATS_KEY, JSON.stringify(readingStatsByUser));
+    } catch (error) {
+      console.error("BOOKLY: не удалось сохранить статистику чтения.", error);
+      if (!readingStatsStorageWarningShown) {
+        readingStatsStorageWarningShown = true;
+        showToast("Не получилось сохранить статистику чтения.");
+      }
+    }
+  }
+
   async function hashPassword(password) {
     if (!window.crypto || !window.crypto.subtle || typeof TextEncoder === "undefined") {
       throw new Error("Браузер не поддерживает безопасное хеширование пароля.");
@@ -434,6 +518,7 @@
       return false;
     }
     activeAccount = account;
+    activateReadingStats(activeAccount);
     state.user.name = account.name;
     saveState();
     showAuthentication();
@@ -847,11 +932,13 @@
   function moveBook(bookId, shelf) {
     const book = getBook(bookId);
     if (!book) return;
+    const wasRead = state.shelves.read.includes(bookId);
     Object.keys(state.shelves).forEach(key => { state.shelves[key] = state.shelves[key].filter(id => id !== bookId); });
     if (shelf && state.shelves[shelf]) state.shelves[shelf].unshift(bookId);
     state.shelves.read = [...new Set(state.shelves.read)];
     state.shelves.reading = [...new Set(state.shelves.reading)];
     state.shelves.want = [...new Set(state.shelves.want)];
+    if (shelf === "read" && !wasRead) recordBookCompletion(bookId);
     saveState();
     updateDashboard();
     if (currentPage === "shelves") renderShelves();
@@ -897,6 +984,62 @@
     return readerSampleChapters.slice(0, chapterIndex).reduce((count, chapter) => count + chapter.pages.length, 0) + pageIndex + 1;
   }
 
+  function flushReaderActivity() {
+    if (!readerClockRunning) return;
+    const now = Date.now();
+    const elapsed = Math.min(30000, Math.max(0, now - readerLastActivityAt));
+    readerLastActivityAt = now;
+    if (!elapsed) return;
+    readerPageActiveMs += elapsed;
+    const seconds = Math.floor(elapsed / 1000);
+    if (seconds > 0) {
+      const date = localDateKey(new Date(now));
+      readingStats.readingSecondsByDay[date] = (readingStats.readingSecondsByDay[date] || 0) + seconds;
+      saveReadingStats();
+      renderReadingStatistics();
+    }
+  }
+
+  function finishReaderPage() {
+    if (readerCurrentPageKey && readerPageActiveMs >= 5000) {
+      const [bookId, pageValue] = readerCurrentPageKey.split(":");
+      const pageNumber = Number(pageValue);
+      const alreadyRecorded = readingStats.pagesRead.some(page => page.bookId === bookId && page.pageNumber === pageNumber);
+      if (!alreadyRecorded) {
+        readingStats.pagesRead.push({ bookId, pageNumber, readAt: localDateKey(new Date()) });
+        saveReadingStats();
+        renderReadingStatistics();
+      }
+    }
+    readerPageActiveMs = 0;
+  }
+
+  function startReaderActivity() {
+    if (document.getElementById("reader-screen").hidden || document.visibilityState === "hidden") return;
+    if (readerActivityTimer) clearInterval(readerActivityTimer);
+    if (!readerCurrentPageKey && selectedBook) {
+      const location = getReaderLocation(selectedBook.id);
+      readerCurrentPageKey = `${selectedBook.id}:${getReaderPageNumber(location.chapterIndex, location.pageIndex)}`;
+      readerPageActiveMs = 0;
+    }
+    readerClockRunning = true;
+    readerLastActivityAt = Date.now();
+    readerActivityTimer = setInterval(flushReaderActivity, 10000);
+  }
+
+  function pauseReaderActivity() {
+    flushReaderActivity();
+    readerClockRunning = false;
+    if (readerActivityTimer) clearInterval(readerActivityTimer);
+    readerActivityTimer = null;
+    finishReaderPage();
+    readerCurrentPageKey = "";
+  }
+
+  function stopReaderActivity() {
+    pauseReaderActivity();
+  }
+
   function renderReader() {
     if (!selectedBook) return;
     const bookId = selectedBook.id;
@@ -904,6 +1047,15 @@
     const chapter = readerSampleChapters[location.chapterIndex];
     const pageCount = getReaderPageCount();
     const pageNumber = getReaderPageNumber(location.chapterIndex, location.pageIndex);
+    const pageKey = `${bookId}:${pageNumber}`;
+    if (readerCurrentPageKey !== pageKey) {
+      if (readerCurrentPageKey) {
+        flushReaderActivity();
+        finishReaderPage();
+      }
+      readerCurrentPageKey = pageKey;
+      readerPageActiveMs = 0;
+    }
     const percent = Math.round(pageNumber / pageCount * 100);
     const bookmarks = Array.isArray(state.readerBookmarks[bookId]) ? state.readerBookmarks[bookId] : [];
     document.getElementById("reader-book-title").textContent = selectedBook.title;
@@ -946,6 +1098,9 @@
   }
 
   function saveReaderLocation(chapterIndex, pageIndex) {
+    flushReaderActivity();
+    finishReaderPage();
+    readerCurrentPageKey = "";
     state.readerProgress[selectedBook.id] = { chapterIndex, pageIndex };
     saveState();
   }
@@ -953,6 +1108,7 @@
   function openReader(bookId, mode) {
     const book = getBook(bookId);
     if (!book) return;
+    stopReaderActivity();
     selectedBook = book;
     state.selectedBookId = book.id;
     saveState();
@@ -966,10 +1122,12 @@
     document.getElementById("reader-toc").hidden = true;
     document.getElementById("reader-settings").hidden = true;
     renderReader();
+    startReaderActivity();
     window.scrollTo({ top: 0 });
   }
 
   function closeReader() {
+    stopReaderActivity();
     stopSpeech();
     document.getElementById("reader-screen").hidden = true;
     document.getElementById("app-shell").hidden = false;
@@ -1729,35 +1887,6 @@
     });
   }
 
-  function updateDashboard() {
-    const read = readCount();
-    const total = Object.values(state.shelves).reduce((sum, shelf) => sum + shelf.length, 0);
-    const goal = Math.max(1, Number(state.goal) || 24);
-    const percent = Math.min(100, Math.round(read / goal * 100));
-    document.getElementById("mini-read").textContent = read;
-    document.getElementById("mini-goal").textContent = goal;
-    document.getElementById("mini-progress").style.width = `${percent}%`;
-    document.getElementById("shelf-count").textContent = total;
-    document.getElementById("marathon-read").textContent = read;
-    document.getElementById("marathon-goal").textContent = goal;
-    document.getElementById("marathon-progress").style.width = `${percent}%`;
-    document.getElementById("progress-percent").textContent = `${percent}% выполнено`;
-    document.getElementById("books-left").textContent = read >= goal ? "Цель достигнута — потрясающе!" : `Ещё ${goal - read} ${pluralBooks(goal - read)} — ты справишься!`;
-    document.getElementById("year-read-count").textContent = read;
-    document.getElementById("year-left-count").textContent = Math.max(0, goal - read);
-    document.getElementById("year-goal-count").textContent = goal;
-    document.getElementById("marathon-year").textContent = currentYear;
-    document.getElementById("profile-read-count").textContent = read;
-    document.getElementById("profile-shelf-count").textContent = total;
-    document.getElementById("profile-review-count").textContent = state.posts.length;
-    document.getElementById("sidebar-name").textContent = state.user.name.split(" ")[0];
-    const isAdmin = Boolean(activeAccount && activeAccount.role === "admin");
-    document.getElementById("admin-badge").hidden = !isAdmin;
-    document.getElementById("member-label").textContent = isAdmin ? "АДМИНИСТРАТОР BOOKLY" : "ЧИТАТЕЛЬ BOOKLY · С ОКТЯБРЯ 2024";
-    document.querySelectorAll(".profile-shortcut .avatar, .top-avatar, .composer .avatar, .avatar-large").forEach(avatar => { avatar.textContent = state.user.name.trim().charAt(0).toLocaleUpperCase("ru") || "А"; });
-    renderChart(read);
-  }
-
   function pluralBooks(number) {
     return pluralize(number, ["книга", "книги", "книг"]);
   }
@@ -1770,17 +1899,190 @@
     return forms[2];
   }
 
+  function localDateKey(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+
+  function localMonthKey(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+  }
+
+  function formatReadingDuration(seconds) {
+    const minutes = Math.floor(seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    const remainingMinutes = minutes % 60;
+    if (hours) return `${hours} ч ${remainingMinutes} мин`;
+    if (minutes) return `${minutes} мин`;
+    return `${Math.max(0, Math.floor(seconds))} сек`;
+  }
+
+  function recordBookCompletion(bookId) {
+    if (readingStats.completedBooks.some(item => item.bookId === bookId)) return;
+    const completedAt = new Date();
+    readingStats.completedBooks.push({
+      bookId,
+      date: localDateKey(completedAt),
+      completedAt: completedAt.toISOString()
+    });
+    saveReadingStats();
+  }
+
+  function completedBooksForMonth(month) {
+    return readingStats.completedBooks.filter(item => item.date.slice(0, 7) === month);
+  }
+
+  function completedBooksForYear(year) {
+    return readingStats.completedBooks.filter(item => Number(item.date.slice(0, 4)) === year);
+  }
+
+  function secondsForDateRange(startDate, dayCount) {
+    let total = 0;
+    for (let offset = 0; offset < dayCount; offset += 1) {
+      const date = new Date(startDate);
+      date.setDate(startDate.getDate() + offset);
+      total += readingStats.readingSecondsByDay[localDateKey(date)] || 0;
+    }
+    return total;
+  }
+
+  function renderWeeklyActivity(today) {
+    const startDate = new Date(today);
+    startDate.setDate(today.getDate() - 6);
+    startDate.setHours(0, 0, 0, 0);
+    const days = Array.from({ length: 7 }, (_, index) => {
+      const date = new Date(startDate);
+      date.setDate(startDate.getDate() + index);
+      const key = localDateKey(date);
+      return {
+        date,
+        key,
+        seconds: readingStats.readingSecondsByDay[key] || 0,
+        pages: readingStats.pagesRead.filter(page => page.readAt === key).length
+      };
+    });
+    const maxSeconds = Math.max(1, ...days.map(day => day.seconds));
+    document.getElementById("stats-week-total").textContent = formatReadingDuration(secondsForDateRange(startDate, 7));
+    document.getElementById("stats-week-activity").innerHTML = days.map(day => {
+      const height = day.seconds ? Math.max(5, Math.round(day.seconds / maxSeconds * 100)) : 0;
+      const dayName = new Intl.DateTimeFormat("ru-RU", { weekday: "short" }).format(day.date);
+      const title = `${day.date.toLocaleDateString("ru-RU")}: ${formatReadingDuration(day.seconds)}, ${day.pages} стр.`;
+      return `<div class="weekly-day ${day.key === localDateKey(today) ? "active-day" : ""}" title="${escapeHTML(title)}">
+        <div class="weekly-day-track"><span style="height:${height}%"></span></div><strong>${day.pages}</strong><span>${escapeHTML(dayName)}</span>
+      </div>`;
+    }).join("");
+  }
+
+  function renderReadingCalendar(today) {
+    const year = today.getFullYear();
+    const month = today.getMonth();
+    const firstDay = new Date(year, month, 1);
+    const dayCount = new Date(year, month + 1, 0).getDate();
+    const mondayOffset = (firstDay.getDay() + 6) % 7;
+    let activeDays = 0;
+    let monthPages = 0;
+    let monthSeconds = 0;
+    document.getElementById("stats-calendar-heading").textContent = firstDay.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
+    const cells = [];
+    for (let index = 0; index < mondayOffset; index += 1) {
+      cells.push(`<span class="reading-calendar-day outside-month" aria-hidden="true"></span>`);
+    }
+    for (let day = 1; day <= dayCount; day += 1) {
+      const date = new Date(year, month, day);
+      const key = localDateKey(date);
+      const seconds = readingStats.readingSecondsByDay[key] || 0;
+      const pages = readingStats.pagesRead.filter(page => page.readAt === key).length;
+      const active = seconds > 0 || pages > 0;
+      if (active) activeDays += 1;
+      monthPages += pages;
+      monthSeconds += seconds;
+      const todayClass = key === localDateKey(today) ? "today" : "";
+      const activity = active ? `, ${formatReadingDuration(seconds)}, ${pages} стр.` : ", активности нет";
+      cells.push(`<span class="reading-calendar-day ${active ? "has-activity" : ""} ${todayClass}" role="listitem" aria-label="${day} ${escapeHTML(firstDay.toLocaleDateString("ru-RU", { month: "long" }))}${activity}" title="${day}: ${active ? `${formatReadingDuration(seconds)}, ${pages} стр.` : "нет активности"}">${day}</span>`);
+    }
+    document.getElementById("stats-month-summary").textContent = `${activeDays} ${pluralize(activeDays, ["активный день", "активных дня", "активных дней"])} · ${monthPages} стр. · ${formatReadingDuration(monthSeconds)}`;
+    document.getElementById("stats-reading-calendar").innerHTML = cells.join("");
+  }
+
+  function renderReadingHistory() {
+    const history = readingStats.completedBooks.map(item => ({
+      book: getBook(item.bookId),
+      date: item.date
+    })).filter(item => item.book);
+    history.sort((first, second) => second.date.localeCompare(first.date));
+    document.getElementById("stats-reading-history").innerHTML = history.length
+      ? history.map(item => `<div class="reading-history-item"><div><strong>${escapeHTML(item.book.title)}</strong><small>${escapeHTML(item.book.author)}</small></div><time>${new Date(`${item.date}T12:00:00`).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" })}</time></div>`).join("")
+      : `<p class="reading-history-empty">Здесь появятся книги, которые ты отметишь как прочитанные.</p>`;
+  }
+
+  function renderReadingStatistics() {
+    const today = new Date();
+    const month = localMonthKey(today);
+    const monthCompletions = completedBooksForMonth(month).length;
+    const monthlyGoal = readingStats.monthlyGoals[month] || 0;
+    const goalPercent = monthlyGoal ? Math.min(100, Math.round(monthCompletions / monthlyGoal * 100)) : 0;
+    const totalSeconds = Object.values(readingStats.readingSecondsByDay).reduce((sum, seconds) => sum + seconds, 0);
+    document.getElementById("statistics-month-label").textContent = today.toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
+    document.getElementById("stats-read-books").textContent = readingStats.completedBooks.length;
+    document.getElementById("stats-pages-read").textContent = readingStats.pagesRead.length;
+    document.getElementById("stats-reading-time").textContent = formatReadingDuration(totalSeconds);
+    document.getElementById("stats-month-books").textContent = monthCompletions;
+    document.getElementById("monthly-goal-title").textContent = monthlyGoal ? `${monthlyGoal} ${pluralBooks(monthlyGoal)}` : "Цель не задана";
+    document.getElementById("edit-month-goal").textContent = monthlyGoal ? "Изменить" : "Задать цель";
+    document.getElementById("monthly-goal-progress").style.width = `${goalPercent}%`;
+    document.getElementById("monthly-goal-percent").textContent = monthlyGoal
+      ? `${goalPercent}% выполнено`
+      : "Задай цель, чтобы отслеживать прогресс";
+    document.getElementById("monthly-goal-count").textContent = monthlyGoal ? `${monthCompletions} / ${monthlyGoal}` : "";
+    renderWeeklyActivity(today);
+    renderReadingCalendar(today);
+    renderReadingHistory();
+  }
+
+  function updateDashboard() {
+    const read = readCount();
+    const yearRead = completedBooksForYear(currentYear).length;
+    const total = Object.values(state.shelves).reduce((sum, shelf) => sum + shelf.length, 0);
+    const goal = Math.max(1, Number(state.goal) || 24);
+    const percent = Math.min(100, Math.round(yearRead / goal * 100));
+    document.getElementById("mini-read").textContent = yearRead;
+    document.getElementById("mini-goal").textContent = goal;
+    document.getElementById("mini-progress").style.width = `${percent}%`;
+    document.getElementById("shelf-count").textContent = total;
+    document.getElementById("marathon-read").textContent = yearRead;
+    document.getElementById("marathon-goal").textContent = goal;
+    document.getElementById("marathon-progress").style.width = `${percent}%`;
+    document.getElementById("progress-percent").textContent = `${percent}% выполнено`;
+    document.getElementById("books-left").textContent = yearRead >= goal ? "Цель достигнута — потрясающе!" : `Ещё ${goal - yearRead} ${pluralBooks(goal - yearRead)} — ты справишься!`;
+    document.getElementById("year-read-count").textContent = yearRead;
+    document.getElementById("year-left-count").textContent = Math.max(0, goal - yearRead);
+    document.getElementById("year-goal-count").textContent = goal;
+    document.getElementById("marathon-year").textContent = currentYear;
+    document.getElementById("profile-read-count").textContent = read;
+    document.getElementById("profile-shelf-count").textContent = total;
+    document.getElementById("profile-review-count").textContent = state.posts.length;
+    document.getElementById("sidebar-name").textContent = state.user.name.split(" ")[0];
+    const isAdmin = Boolean(activeAccount && activeAccount.role === "admin");
+    document.getElementById("admin-badge").hidden = !isAdmin;
+    document.getElementById("member-label").textContent = isAdmin ? "АДМИНИСТРАТОР BOOKLY" : "ЧИТАТЕЛЬ BOOKLY · С ОКТЯБРЯ 2024";
+    document.querySelectorAll(".profile-shortcut .avatar, .top-avatar, .composer .avatar, .avatar-large").forEach(avatar => { avatar.textContent = state.user.name.trim().charAt(0).toLocaleUpperCase("ru") || "А"; });
+    renderChart(yearRead);
+    renderReadingStatistics();
+  }
+
   function renderChart(read) {
     const chart = document.getElementById("reading-chart");
-    const monthIndex = new Date().getMonth();
-    const bars = Array.from({ length: 12 }, (_, i) => {
-      let count = 0;
-      if (state.shelves.read.length && i <= monthIndex) count = i === monthIndex ? 1 : (i % 3 === 0 ? 1 : 0);
-      const height = count ? 22 + (i * 13 % 40) : 5;
-      return `<span class="${i === monthIndex ? "current" : ""}" style="height:${height}px" title="${monthNames[i]}: ${count} книг"></span>`;
+    const now = new Date();
+    const monthIndex = now.getMonth();
+    const counts = Array.from({ length: 12 }, (_, index) =>
+      readingStats.completedBooks.filter(item => Number(item.date.slice(0, 4)) === currentYear && Number(item.date.slice(5, 7)) === index + 1).length
+    );
+    const maxCount = Math.max(1, ...counts);
+    const bars = counts.map((count, index) => {
+      const height = count ? Math.max(8, Math.round(count / maxCount * 80)) : 4;
+      return `<span class="${index === monthIndex ? "current" : ""}" style="height:${height}px" title="${monthNames[index]}: ${count} ${pluralBooks(count)}"></span>`;
     });
     chart.innerHTML = bars.join("");
-    document.getElementById("profile-year-total").textContent = `${read} ${pluralBooks(read)}`;
+    document.getElementById("profile-year-total").textContent = `${read} ${pluralBooks(read)} в ${currentYear}`;
   }
 
   function renderProfile() {
@@ -1811,6 +2113,11 @@
   document.querySelectorAll("[data-catalog-mode]").forEach(button => button.addEventListener("click", () => openCatalogMode(button.dataset.catalogMode)));
   document.getElementById("book-search").addEventListener("input", renderCatalog);
   document.getElementById("reader-back").addEventListener("click", closeReader);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") pauseReaderActivity();
+    else startReaderActivity();
+  });
+  window.addEventListener("pagehide", pauseReaderActivity);
   document.getElementById("reader-mode-read").addEventListener("click", () => {
     stopSpeech();
     document.getElementById("reader-toc").hidden = true;
@@ -2094,6 +2401,22 @@
     state.goal = goal; saveState(); updateDashboard();
     document.getElementById("goal-dialog").close(); showToast("Цель марафона обновлена.");
   });
+  document.getElementById("edit-month-goal").addEventListener("click", () => {
+    const month = localMonthKey(new Date());
+    document.getElementById("month-goal-dialog-month").textContent = new Date().toLocaleDateString("ru-RU", { month: "long", year: "numeric" });
+    document.getElementById("month-goal-input").value = readingStats.monthlyGoals[month] || "";
+    document.getElementById("month-goal-dialog").showModal();
+  });
+  document.getElementById("month-goal-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const goal = Number(document.getElementById("month-goal-input").value);
+    if (!Number.isInteger(goal) || goal < 1 || goal > 100) return showToast("Месячная цель должна быть от 1 до 100 книг.");
+    readingStats.monthlyGoals[localMonthKey(new Date())] = goal;
+    saveReadingStats();
+    updateDashboard();
+    document.getElementById("month-goal-dialog").close();
+    showToast("Цель на месяц сохранена.");
+  });
   document.getElementById("edit-profile").addEventListener("click", () => {
     document.getElementById("name-input").value = state.user.name;
     document.getElementById("bio-input").value = state.user.bio;
@@ -2150,6 +2473,7 @@
   navigate("feed");
   seedAdminAccount().then(() => {
     activeAccount = readActiveAccount(accounts);
+    activateReadingStats(activeAccount);
     if (activeAccount) state.user.name = activeAccount.name;
     updateDashboard();
     renderProfile();
@@ -2157,6 +2481,7 @@
   }).catch(error => {
     console.error("BOOKLY: не удалось подготовить демонстрационный аккаунт администратора.", error);
     activeAccount = readActiveAccount(accounts);
+    activateReadingStats(activeAccount);
     initializeAuthentication();
     if (!activeAccount) setAuthError("register", "Не удалось подготовить аккаунт администратора в локальном хранилище.");
   });

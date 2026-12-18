@@ -197,6 +197,37 @@
             <div class="card challenge-card"><div class="card-overline">ТВОЙ РИТМ <span>✦</span></div><h2>Чтение — это не гонка.</h2><p>Каждая законченная книга — маленькая победа. Добавляй книги в «Прочитано», и прогресс обновится сам.</p><button class="plain-link" data-page="shelves">Открыть полки <span>→</span></button></div>
             <div class="card stats-card"><div class="card-overline">В ЭТОМ ГОДУ</div><div class="stat-line"><span>Прочитано книг</span><strong id="year-read-count">0</strong></div><div class="stat-line"><span>До цели осталось</span><strong id="year-left-count">24</strong></div><div class="stat-line"><span>Твоя цель</span><strong id="year-goal-count">24</strong></div></div>
           </div>
+          <section class="reading-statistics" aria-labelledby="reading-statistics-title">
+            <div class="statistics-heading"><div><p class="eyebrow">ТВОЙ ЧИТАТЕЛЬСКИЙ РИТМ</p><h2 id="reading-statistics-title">Статистика чтения</h2></div><span id="statistics-month-label"></span></div>
+            <div class="reading-stat-grid">
+              <article class="card reading-stat-card"><strong id="stats-read-books">0</strong><span>книг отмечено прочитанными</span></article>
+              <article class="card reading-stat-card"><strong id="stats-pages-read">0</strong><span>уникальных страниц в ридере</span></article>
+              <article class="card reading-stat-card"><strong id="stats-reading-time">0 мин</strong><span>в активном ридере</span></article>
+              <article class="card reading-stat-card"><strong id="stats-month-books">0</strong><span>книг завершено в этом месяце</span></article>
+            </div>
+            <div class="statistics-panels">
+              <section class="card statistics-panel">
+                <div class="statistics-panel-heading"><div><p class="card-overline">ПОСЛЕДНИЕ 7 ДНЕЙ</p><h3>Активность</h3></div><strong id="stats-week-total">0 мин</strong></div>
+                <div class="weekly-activity" id="stats-week-activity"></div>
+              </section>
+              <section class="card statistics-panel monthly-goal-panel">
+                <div class="statistics-panel-heading"><div><p class="card-overline">ЦЕЛЬ НА МЕСЯЦ</p><h3 id="monthly-goal-title">Цель не задана</h3></div><button class="plain-link" id="edit-month-goal">Задать цель</button></div>
+                <div class="monthly-goal-progress"><span id="monthly-goal-progress"></span></div>
+                <div class="monthly-goal-meta"><span id="monthly-goal-percent">Задай цель, чтобы отслеживать прогресс</span><span id="monthly-goal-count"></span></div>
+              </section>
+            </div>
+            <section class="card statistics-calendar-panel">
+              <div class="statistics-panel-heading"><div><p class="card-overline">КАЛЕНДАРЬ ЧТЕНИЯ</p><h3 id="stats-calendar-heading"></h3></div><span class="statistics-calendar-legend"><i></i> активный день</span></div>
+              <p class="statistics-calendar-summary" id="stats-month-summary"></p>
+              <div class="reading-calendar-weekdays" aria-hidden="true"><span>Пн</span><span>Вт</span><span>Ср</span><span>Чт</span><span>Пт</span><span>Сб</span><span>Вс</span></div>
+              <div class="reading-calendar" id="stats-reading-calendar" role="list" aria-label="Дни чтения за текущий месяц"></div>
+            </section>
+            <section class="card statistics-history-panel">
+              <div class="statistics-panel-heading"><div><p class="card-overline">ЗАВЕРШЁННЫЕ КНИГИ</p><h3>История чтения</h3></div></div>
+              <div class="reading-history" id="stats-reading-history"></div>
+            </section>
+            <p class="statistics-note">Время считается, пока открыт ридер и вкладка активна. Страницы учитываются после 5 секунд чтения. Старые книги из полки «Прочитано» не попадают в историю: их даты завершения неизвестны.</p>
+          </section>
         </section>
 
         <section class="page" id="page-profile">
@@ -307,6 +338,12 @@
     <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Закрыть">×</button></form>
     <div class="dialog-kicker">НОВАЯ ВЫСОТА</div><h2>Твоя цель</h2><p class="dialog-subtitle">Выбери число книг, которое вдохновляет.</p>
     <form id="goal-form"><label class="form-label">Книг за год<input id="goal-input" type="number" min="1" max="365" required></label><button class="button button-dark full-button" type="submit">Сохранить цель</button></form>
+  </dialog>
+
+  <dialog class="app-dialog compact-dialog" id="month-goal-dialog">
+    <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Закрыть">×</button></form>
+    <div class="dialog-kicker">ТВОЙ РИТМ ЧТЕНИЯ</div><h2>Цель на месяц</h2><p class="dialog-subtitle" id="month-goal-dialog-month"></p>
+    <form id="month-goal-form"><label class="form-label">Книг за месяц<input id="month-goal-input" type="number" min="1" max="100" required></label><button class="button button-dark full-button" type="submit">Сохранить цель</button></form>
   </dialog>
 
   <dialog class="app-dialog compact-dialog" id="profile-dialog">
