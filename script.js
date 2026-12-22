@@ -1923,9 +1923,8 @@
     const cfi = start.cfi || "";
     const sectionCount = Math.max(1, Number(readerEpubBook?.spine?.length) || 1);
     const sectionProgress = (pageNumber - 0.5) / Math.max(1, pageCount);
-    const percent = Number.isFinite(start.percentage)
-      ? start.percentage * 100
-      : ((Number(start.index) + sectionProgress) / sectionCount) * 100;
+    const sectionIndex = Math.max(0, Number(start.index) || 0);
+    const percent = ((sectionIndex + sectionProgress) / sectionCount) * 100;
     const chapter = readerEpubNavigation.find(item => item.href && start.href && item.href.split("#")[0] === start.href.split("#")[0]);
     document.getElementById("reader-book-title").textContent = selectedBook.title;
     document.getElementById("reader-chapter-status").textContent = chapter?.label || `Раздел ${Number(start.index) + 1 || 1}`;
@@ -2581,7 +2580,7 @@
     const pdfjs = window.pdfjsLib;
     if (!pdfjs?.getDocument) throw new Error("Не загрузился локальный PDF.js-парсер.");
     pdfjs.GlobalWorkerOptions.workerSrc = new URL("vendor/pdfjs/pdf.worker.min.js", document.baseURI).href;
-    const loadingTask = pdfjs.getDocument({ data: bytes, isEvalSupported: false });
+    const loadingTask = pdfjs.getDocument({ data: new Uint8Array(bytes), isEvalSupported: false });
     let pdfDocument;
     try {
       pdfDocument = await loadingTask.promise;
