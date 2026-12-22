@@ -2811,6 +2811,8 @@
       }
 
       readerDocument = documentRecord;
+      document.getElementById("reader-unavailable").hidden = true;
+      document.getElementById("reader-main").hidden = false;
       readerText = documentRecord?.text || "";
       readerChapters = documentRecord?.chapters || [];
       readerPages = readerText.trim() ? paginateReaderText(readerText) : [];
