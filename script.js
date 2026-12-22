@@ -942,7 +942,12 @@
     if (!AudioContextConstructor) return;
     try {
       if (!timerAudioContext) timerAudioContext = new AudioContextConstructor();
-      if (timerAudioContext.state === "suspended") timerAudioContext.resume();
+      if (timerAudioContext.state === "suspended") {
+        timerAudioContext.resume().catch(error => {
+          console.warn("BOOKLY: браузер не разрешил включить звук таймера.", error);
+          showToast("Браузер не разрешил включить звук таймера.");
+        });
+      }
     } catch (error) {
       console.warn("BOOKLY: не удалось подготовить звук таймера.", error);
     }
