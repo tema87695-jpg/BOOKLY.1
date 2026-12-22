@@ -2743,8 +2743,12 @@
     readerDisplayMode = "text";
     const paper = document.getElementById("reader-paper");
     paper.dataset.theme = state.readerSettings.theme;
+    paper.dataset.renderMode = "text";
     paper.style.setProperty("--reader-font-size", `${state.readerSettings.fontSize}px`);
     paper.style.setProperty("--reader-line-height", state.readerSettings.lineHeight);
+    document.getElementById("reader-page-text").hidden = false;
+    document.getElementById("reader-epub").hidden = true;
+    document.getElementById("reader-pdf").hidden = true;
     document.getElementById("reader-book-title").textContent = book.title;
     document.getElementById("reader-unavailable").hidden = false;
     document.getElementById("reader-main").hidden = true;
