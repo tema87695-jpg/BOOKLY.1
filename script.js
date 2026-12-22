@@ -1921,9 +1921,11 @@
     const pageNumber = Number(displayed.page) || 1;
     const pageCount = Number(displayed.total) || pageNumber;
     const cfi = start.cfi || "";
+    const sectionCount = Math.max(1, Number(readerEpubBook?.spine?.length) || 1);
+    const sectionProgress = (pageNumber - 0.5) / Math.max(1, pageCount);
     const percent = Number.isFinite(start.percentage)
       ? start.percentage * 100
-      : Number(readerEpubBook?.locations?.percentageFromCfi?.(cfi)) * 100 || 0;
+      : ((Number(start.index) + sectionProgress) / sectionCount) * 100;
     const chapter = readerEpubNavigation.find(item => item.href && start.href && item.href.split("#")[0] === start.href.split("#")[0]);
     document.getElementById("reader-book-title").textContent = selectedBook.title;
     document.getElementById("reader-chapter-status").textContent = chapter?.label || `Раздел ${Number(start.index) + 1 || 1}`;
@@ -2195,12 +2197,6 @@
     const savedCfi = state.readerProgress[selectedBook.id]?.cfi;
     await readerEpubRendition.display(typeof savedCfi === "string" ? savedCfi : undefined);
     if (renderToken !== readerBinaryRenderToken) return;
-    try {
-      await readerEpubBook.locations.generate(1000);
-      if (readerEpubLocation) renderEpubReaderState();
-    } catch (error) {
-      console.warn("BOOKLY: не удалось построить дополнительные позиции EPUB.", error);
-    }
   }
 
   async function jumpToEpubPage(pageNumber) {
