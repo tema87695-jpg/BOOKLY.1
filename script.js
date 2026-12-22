@@ -207,11 +207,34 @@
   const READER_DATABASE_NAME = "bookly-reader-library";
   const READER_DATABASE_VERSION = 1;
   const READER_DOCUMENT_STORE = "documents";
+  const READER_SOURCE_LOOKUP_TIMEOUT_MS = 30000;
   const MAX_READER_UPLOAD_BYTES = 100 * 1024 * 1024;
   const MAX_EPUB_EXPANDED_BYTES = 250 * 1024 * 1024;
   const GUTENBERG_ORIGIN = "https://www.gutenberg.org";
   const GUTENBERG_DETAIL_DELAY_MS = 2000;
   const GUTENBERG_INITIAL_RESULT_LIMIT = 8;
+  const GUTENBERG_CATALOG_ALIASES = {
+    "secret-garden": { titles: ["The Secret Garden"], authors: ["Frances Hodgson Burnett", "Frances Eliza Hodgson Burnett"] },
+    "pride-prejudice": { titles: ["Pride and Prejudice"], authors: ["Jane Austen"] },
+    "doyle-scarlet": { titles: ["A Study in Scarlet"], authors: ["Arthur Conan Doyle"] },
+    "doyle-sign-four": { titles: ["The Sign of the Four", "The Sign of Four"], authors: ["Arthur Conan Doyle"] },
+    "doyle-hound": { titles: ["The Hound of the Baskervilles"], authors: ["Arthur Conan Doyle"] },
+    "doyle-lost-world": { titles: ["The Lost World"], authors: ["Arthur Conan Doyle"] },
+    "doyle-white-company": { titles: ["The White Company"], authors: ["Arthur Conan Doyle"] },
+    "dostoevsky-crime": { titles: ["Crime and Punishment"], authors: ["Fyodor Dostoevsky", "Fyodor Dostoyevsky"] },
+    "dostoevsky-idiot": { titles: ["The Idiot"], authors: ["Fyodor Dostoevsky", "Fyodor Dostoyevsky"] },
+    "dostoevsky-brothers": { titles: ["The Brothers Karamazov"], authors: ["Fyodor Dostoevsky", "Fyodor Dostoyevsky"] },
+    "dostoevsky-white-nights": { titles: ["White Nights"], authors: ["Fyodor Dostoevsky", "Fyodor Dostoyevsky"] },
+    "tolstoy-war-peace": { titles: ["War and Peace"], authors: ["Leo Tolstoy", "Count Leo Tolstoy", "Tolstoy, Leo, graf"] },
+    "tolstoy-anna": { titles: ["Anna Karenina"], authors: ["Leo Tolstoy", "Count Leo Tolstoy", "Tolstoy, Leo, graf"] },
+    "tolstoy-resurrection": { titles: ["Resurrection"], authors: ["Leo Tolstoy", "Count Leo Tolstoy", "Tolstoy, Leo, graf"] },
+    "tolstoy-childhood": { titles: ["Childhood"], authors: ["Leo Tolstoy", "Count Leo Tolstoy", "Tolstoy, Leo, graf"] },
+    "dumas-three-musketeers": { titles: ["The Three Musketeers"], authors: ["Alexandre Dumas", "Alexandre Dumas père"] },
+    "dumas-twenty-years": { titles: ["Twenty Years After"], authors: ["Alexandre Dumas", "Alexandre Dumas père"] },
+    "dumas-vicomte": { titles: ["The Vicomte de Bragelonne", "The Vicomte of Bragelonne"], authors: ["Alexandre Dumas", "Alexandre Dumas père"] },
+    "dumas-monte-cristo": { titles: ["The Count of Monte Cristo"], authors: ["Alexandre Dumas", "Alexandre Dumas père"] },
+    "dumas-queen-margot": { titles: ["Queen Margot", "Marguerite de Valois"], authors: ["Alexandre Dumas", "Alexandre Dumas père"] }
+  };
   const ADMIN_EMAIL = "admin@bookly.demo";
   const ADMIN_PASSWORD_HASH = "b4e0e7556f556413b2d02ea6a59a10532968fcbce34ae7b4e38da0007602247b";
   const genres = [...new Set(books.map(book => book.genre))];
@@ -252,6 +275,8 @@
   let readerPages = [];
   let readerChapters = [];
   let readerDocument = null;
+  let readerSourceController = null;
+  const readerSourceLookupCache = new Map();
   let readerDatabasePromise = null;
   let readerLoadToken = 0;
   let readerLayoutTimer = null;
@@ -2219,6 +2244,8 @@
   async function openReader(bookId, mode) {
     const book = getBook(bookId);
     if (!book) return;
+    if (readerSourceController) readerSourceController.abort();
+    readerSourceController = null;
     if (gutenbergSearchController) gutenbergSearchController.abort();
     gutenbergSearchController = null;
     pendingGutenbergImport = null;
@@ -2228,7 +2255,9 @@
     document.getElementById("gutenberg-results").innerHTML = "";
     document.getElementById("gutenberg-search-status").textContent = "";
     document.getElementById("gutenberg-more").hidden = true;
-    document.getElementById("gutenberg-search-query").value = `${book.title} ${book.author}`.trim();
+    const bookAliases = getGutenbergBookAliases(book);
+    const publicSourceQuery = `${bookAliases.titles[0]} ${bookAliases.authors[0]}`.trim();
+    document.getElementById("gutenberg-search-query").value = publicSourceQuery;
     stopReaderActivity();
     const loadToken = ++readerLoadToken;
     selectedBook = book;
@@ -2254,7 +2283,7 @@
     document.getElementById("reader-unavailable-message").textContent = "Ищу импортированный текст книги на этом устройстве.";
     document.getElementById("reader-import-status").textContent = "";
     document.getElementById("reader-public-search").href =
-      `https://www.gutenberg.org/ebooks/search/?query=${encodeURIComponent(`${book.title} ${book.author}`)}`;
+      `https://www.gutenberg.org/ebooks/search/?query=${encodeURIComponent(publicSourceQuery)}`;
     document.getElementById("reader-audio").classList.toggle("hidden", mode !== "listen");
     document.getElementById("reader-mode-read").classList.toggle("active", mode !== "listen");
     document.getElementById("reader-mode-listen").classList.toggle("active", mode === "listen");
@@ -2266,8 +2295,42 @@
       let documentRecord = validateReaderDocument(await getStoredReaderDocument(book.id), book.id);
       if (loadToken !== readerLoadToken) return;
       if (!documentRecord) {
+        document.getElementById("reader-unavailable-heading").textContent = "Ищу легальный источник";
+        document.getElementById("reader-unavailable-message").textContent =
+          "Проверяю точное совпадение в каталоге Project Gutenberg и статус прав перед загрузкой.";
+        const sourceController = new AbortController();
+        readerSourceController = sourceController;
+        let lookupTimedOut = false;
+        const lookupTimeout = setTimeout(() => {
+          lookupTimedOut = true;
+          sourceController.abort();
+        }, READER_SOURCE_LOOKUP_TIMEOUT_MS);
+        try {
+          documentRecord = await findPublicDomainReaderDocument(book, sourceController.signal);
+          if (loadToken !== readerLoadToken) return;
+          if (documentRecord) {
+            try {
+              await saveReaderDocument(documentRecord);
+            } catch (error) {
+              console.error("BOOKLY: текст источника загружен, но не сохранился в локальной библиотеке.", error);
+              showToast("Текст открыт, но не удалось сохранить его для следующего раза.");
+            }
+          } else {
+            document.getElementById("reader-import-status").textContent =
+              "Точное совпадение с подтверждёнными открытыми правами не найдено. Загрузите свой EPUB, TXT или PDF.";
+          }
+        } catch (error) {
+          if (loadToken !== readerLoadToken) return;
+          console.warn("BOOKLY: автоматический поиск открытого текста не удался.", error);
+          document.getElementById("reader-import-status").textContent = lookupTimedOut
+            ? "Проверка источника заняла слишком много времени. Можно загрузить файл или повторить поиск вручную."
+            : `Не удалось проверить открытые источники: ${error instanceof Error ? error.message : "ошибка сети"}`;
+        } finally {
+          clearTimeout(lookupTimeout);
+          if (readerSourceController === sourceController) readerSourceController = null;
+        }
         const suppliedText = getBookReaderText(book);
-        if (suppliedText.trim()) {
+        if (!documentRecord && suppliedText.trim()) {
           documentRecord = createReaderDocument(
             book,
             "",
@@ -2305,6 +2368,7 @@
         document.getElementById("reader-unavailable-message").textContent =
           "Для этой книги нет сохранённого полного текста. Загрузите EPUB, TXT или PDF, на который у вас есть права, либо проверьте общественно доступную версию.";
         document.getElementById("reader-import-status").textContent =
+          document.getElementById("reader-import-status").textContent ||
           "Файл обрабатывается в браузере и хранится только на этом устройстве.";
         readerCurrentPageKey = "";
         updateAudioStatus();
@@ -2406,7 +2470,7 @@
       .map(link => {
         const url = new URL(link.getAttribute("href") || "", GUTENBERG_ORIGIN);
         const type = (link.getAttribute("type") || "").split(";")[0].trim().toLocaleLowerCase("en-US");
-        if (!isGutenbergUrl(url.href)) return null;
+        if (!isGutenbergHostUrl(url.href)) return null;
         const kind = type === "application/epub+zip" ? "epub" : type === "text/plain" ? "txt" : "";
         let label = type;
         if (kind === "epub") label = /\.epub\.noimages(?:$|\?)/i.test(url.href) ? "EPUB без изображений" : "EPUB";
@@ -2430,6 +2494,109 @@
       preferredFormat,
       pageUrl
     };
+  }
+
+  function normalizeGutenbergMatch(value) {
+    return String(value || "")
+      .normalize("NFKD")
+      .replace(/\p{M}/gu, "")
+      .toLocaleLowerCase("en-US")
+      .replace(/&/g, "and")
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  }
+
+  function getGutenbergBookAliases(book) {
+    const mapped = GUTENBERG_CATALOG_ALIASES[book.id];
+    return mapped || { titles: [book.title], authors: [book.author] };
+  }
+
+  function matchesGutenbergBook(item, details, aliases) {
+    const title = normalizeGutenbergMatch(item.title);
+    const authorWords = new Set(normalizeGutenbergMatch(details.author).split(/\s+/).filter(Boolean));
+    return aliases.titles.some(candidate => normalizeGutenbergMatch(candidate) === title) &&
+      aliases.authors.some(candidate => {
+        const words = normalizeGutenbergMatch(candidate).split(/\s+/).filter(Boolean);
+        return words.length > 1 && words.every(word => authorWords.has(word));
+      });
+  }
+
+  async function fetchGutenbergText(book, format, languages, signal) {
+    if (!format || !["epub", "txt"].includes(format.kind) || !isGutenbergHostUrl(format.url)) {
+      throw new Error("Project Gutenberg вернул неподдерживаемый адрес текста.");
+    }
+    const response = await fetch(format.url, {
+      signal,
+      headers: { Accept: format.kind === "epub" ? "application/epub+zip" : "text/plain" }
+    });
+    if (!response.ok) throw new Error(`Не удалось загрузить текст книги: HTTP ${response.status}.`);
+    if (!isGutenbergHostUrl(response.url)) throw new Error("Project Gutenberg перенаправил загрузку на неподтверждённый адрес.");
+    const contentLength = Number(response.headers.get("content-length"));
+    if (Number.isFinite(contentLength) && contentLength > MAX_READER_UPLOAD_BYTES) {
+      throw new Error("Текст книги из Project Gutenberg превышает 100 МБ.");
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length > MAX_READER_UPLOAD_BYTES) throw new Error("Текст книги из Project Gutenberg превышает 100 МБ.");
+    const chapters = format.kind === "epub"
+      ? parseEpubFile(bytes)
+      : splitRecognizedTextChapters(decodeTextFile(bytes), "Полный текст");
+    const languageLabel = languages.length ? ` · ${languages.join(", ").toLocaleUpperCase("en-US")}` : "";
+    return createReaderDocument(book, format.url, `PROJECT GUTENBERG · ${format.kind.toUpperCase()}${languageLabel}`, chapters);
+  }
+
+  async function findPublicDomainReaderDocument(book, signal) {
+    const cacheKey = book.id;
+    if (readerSourceLookupCache.has(cacheKey)) return null;
+    const aliases = getGutenbergBookAliases(book);
+    const queryTerms = [...new Set(aliases.titles.flatMap(title =>
+      aliases.authors.map(author => `${title} ${author}`)
+    ))];
+    let foundLegalMatch = false;
+    let lastSourceError = null;
+
+    for (const query of queryTerms) {
+      if (signal.aborted) throw new Error("Поиск текста отменён.");
+      const searchUrl = new URL("/ebooks/search.opds/", GUTENBERG_ORIGIN);
+      searchUrl.searchParams.set("query", query);
+      const response = await fetch(searchUrl, {
+        signal,
+        headers: { Accept: "application/atom+xml" }
+      });
+      if (!response.ok) throw new Error(`Каталог Project Gutenberg вернул HTTP ${response.status}.`);
+      const { entries } = parseGutenbergSearchFeed(await response.text());
+      const titleMatches = entries.filter(item =>
+        aliases.titles.some(title => normalizeGutenbergMatch(title) === normalizeGutenbergMatch(item.title))
+      );
+
+      for (const item of titleMatches) {
+        if (signal.aborted) throw new Error("Поиск текста отменён.");
+        const detailResponse = await fetch(item.opdsUrl, {
+          signal,
+          headers: { Accept: "application/atom+xml" }
+        });
+        if (!detailResponse.ok) throw new Error(`Не удалось проверить источник Project Gutenberg: HTTP ${detailResponse.status}.`);
+        const details = parseGutenbergBookFeed(await detailResponse.text(), item);
+        if (!matchesGutenbergBook(item, details, aliases) || !details.rightsConfirmed || !details.preferredFormat) continue;
+        foundLegalMatch = true;
+
+        const formats = [details.preferredFormat, ...details.acquisitions.filter(format => format.kind)]
+          .filter((format, index, list) => list.findIndex(item => item.url === format.url) === index);
+        let lastFormatError = null;
+        for (const format of formats) {
+          try {
+            return await fetchGutenbergText(book, format, details.languages, signal);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            lastFormatError = error;
+            console.warn("BOOKLY: не удалось прочитать один из форматов Project Gutenberg.", error);
+          }
+        }
+        if (lastFormatError) lastSourceError = lastFormatError;
+      }
+    }
+    if (lastSourceError) throw lastSourceError;
+    if (!foundLegalMatch) readerSourceLookupCache.set(cacheKey, true);
+    return null;
   }
 
   function renderGutenbergResults() {
@@ -2569,6 +2736,8 @@
 
   function closeReader() {
     readerLoadToken += 1;
+    if (readerSourceController) readerSourceController.abort();
+    readerSourceController = null;
     if (gutenbergSearchController) gutenbergSearchController.abort();
     gutenbergSearchController = null;
     pendingGutenbergImport = null;
