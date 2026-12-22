@@ -71,6 +71,7 @@
         <button class="nav-link" data-page="catalog"><span class="nav-icon">▤</span><span>Каталог книг</span></button>
         <button class="nav-link" data-page="book"><span class="nav-icon">▧</span><span>Страница книги</span></button>
         <button class="nav-link" data-page="shelves"><span class="nav-icon">▥</span><span>Мои полки</span><span class="nav-count" id="shelf-count">0</span></button>
+        <button class="nav-link" data-page="timer"><span class="nav-icon">◷</span><span>Таймер чтения</span></button>
         <button class="nav-link" data-page="marathon"><span class="nav-icon">◷</span><span>Марафон</span></button>
         <button class="nav-link" data-page="profile"><span class="nav-icon">○</span><span>Профиль</span></button>
       </nav>
@@ -186,6 +187,68 @@
           <div class="empty-state hidden" id="shelf-empty"><span>▤</span><h3>Полка пока свободна</h3><p>Выбери книгу из каталога, чтобы начать собирать свою коллекцию.</p><button class="button button-outline" id="empty-browse">Перейти в каталог</button></div>
         </section>
 
+        <section class="page" id="page-timer">
+          <div class="section-heading timer-page-heading">
+            <div><p class="eyebrow">ВРЕМЯ ДЛЯ ТВОЕЙ ИСТОРИИ</p><h1>Таймер чтения</h1><p class="lead">Оставь миру немного тишины и побудь с книгой.</p></div>
+            <label class="timer-sound-toggle"><input id="timer-sound" type="checkbox"><span class="timer-switch" aria-hidden="true"></span><span>Звук окончания</span></label>
+          </div>
+          <div class="timer-layout">
+            <section class="card timer-focus-card" aria-label="Таймер чтения">
+              <div class="timer-session-book"><span class="timer-live-dot" id="timer-live-dot"></span><span id="timer-book-label">Сессия ещё не началась</span></div>
+              <div class="timer-clock" id="timer-clock" role="timer" aria-live="off">
+                <svg viewBox="0 0 200 200" aria-hidden="true"><circle class="timer-ring-track" cx="100" cy="100" r="90"></circle><circle class="timer-ring-progress" id="timer-ring-progress" cx="100" cy="100" r="90"></circle></svg>
+                <div class="timer-clock-copy"><strong id="timer-time">25:00</strong><span id="timer-clock-caption">МИНУТ ДО ПАУЗЫ</span></div>
+              </div>
+              <p class="timer-quote" id="timer-session-status">Выбери время и книгу — или просто начни читать.</p>
+              <div class="timer-actions">
+                <button class="button button-dark" id="timer-start" type="button">Начать чтение</button>
+                <button class="button button-outline" id="timer-pause" type="button" hidden>Пауза</button>
+                <button class="button button-dark" id="timer-resume" type="button" hidden>Продолжить</button>
+                <button class="button button-outline" id="timer-finish" type="button" hidden>Завершить</button>
+                <button class="timer-reset" id="timer-reset" type="button" hidden>Сбросить</button>
+              </div>
+            </section>
+            <aside class="timer-settings-column">
+              <section class="card timer-settings-card">
+                <p class="card-overline">ДЛИТЕЛЬНОСТЬ СЕССИИ</p>
+                <div class="timer-presets" role="group" aria-label="Продолжительность чтения">
+                  <button type="button" class="timer-preset" data-timer-preset="15"><strong>15</strong><span>мин</span><small>Коротко</small></button>
+                  <button type="button" class="timer-preset active" data-timer-preset="25"><strong>25</strong><span>мин</span><small>Обычно</small></button>
+                  <button type="button" class="timer-preset" data-timer-preset="45"><strong>45</strong><span>мин</span><small>Глубоко</small></button>
+                  <button type="button" class="timer-preset" data-timer-preset="60"><strong>60</strong><span>мин</span><small>Долго</small></button>
+                </div>
+                <label class="timer-custom-option"><input id="timer-custom-toggle" type="checkbox"><span>Свой вариант</span><input id="timer-custom-minutes" type="number" min="1" max="180" value="30" aria-label="Своя продолжительность в минутах" disabled></label>
+                <label class="timer-book-select" for="timer-book-select">КНИГА
+                  <select id="timer-book-select"><option value="">Без книги</option></select>
+                </label>
+              </section>
+              <section class="card timer-goal-card">
+                <div class="timer-goal-heading"><div><p class="card-overline">ТВОЙ РИТМ</p><h2>Цель на сегодня</h2></div><span class="timer-goal-mark">✳</span></div>
+                <label class="timer-goal-select" for="timer-daily-goal">Ежедневная цель
+                  <select id="timer-daily-goal"><option value="15">15 минут</option><option value="30">30 минут</option><option value="45">45 минут</option><option value="60">60 минут</option><option value="custom">Своя цель</option></select>
+                </label>
+                <label class="timer-custom-goal" id="timer-custom-goal-wrap" hidden>Своя цель в минутах<input id="timer-custom-goal" type="number" min="1" max="600" value="90"></label>
+                <div class="timer-goal-progress" role="progressbar" id="timer-goal-progress" aria-label="Прогресс ежедневной цели" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span id="timer-goal-progress-fill"></span></div>
+                <div class="timer-goal-meta"><strong id="timer-goal-count">0 / 15 мин</strong><span id="timer-goal-percent">0%</span></div>
+                <p class="timer-goal-message" id="timer-goal-message" role="status">Каждая страница приближает к цели.</p>
+              </section>
+            </aside>
+          </div>
+          <section class="timer-statistics" aria-label="Статистика чтения">
+            <div class="timer-stats-heading"><div><p class="eyebrow">ТВОЁ ВРЕМЯ С КНИГОЙ</p><h2>Статистика чтения</h2></div><span id="timer-session-count">0 сессий</span></div>
+            <div class="timer-stat-grid">
+              <article class="card timer-stat-card"><span>Сегодня</span><strong id="timer-stat-today">0 мин</strong><small>прочитано сегодня</small></article>
+              <article class="card timer-stat-card"><span>За неделю</span><strong id="timer-stat-week">0 мин</strong><small>последние 7 дней</small></article>
+              <article class="card timer-stat-card"><span>За месяц</span><strong id="timer-stat-month">0 мин</strong><small>этот календарный месяц</small></article>
+              <article class="card timer-stat-card"><span>Всего</span><strong id="timer-stat-total">0 мин</strong><small>время за все сессии</small></article>
+            </div>
+          </section>
+          <section class="card timer-history-card">
+            <div class="timer-stats-heading"><div><p class="eyebrow">ТВОИ МАЛЕНЬКИЕ ПОБЕДЫ</p><h2>История сессий</h2></div><span id="timer-history-count">0 записей</span></div>
+            <div class="timer-history-list" id="timer-history-list"></div>
+          </section>
+        </section>
+
         <section class="page" id="page-marathon">
           <div class="section-heading">
             <div><p class="eyebrow">МАЛЕНЬКИЕ ШАГИ — БОЛЬШИЕ ИСТОРИИ</p><h1>Книжный марафон</h1><p class="lead">Пусть этот год будет наполнен хорошими историями.</p></div>
@@ -260,6 +323,7 @@
     <button class="mobile-nav-link active" data-page="feed"><span>⌂</span><small>Лента</small></button>
     <button class="mobile-nav-link" data-page="catalog"><span>▤</span><small>Каталог</small></button>
     <button class="mobile-nav-link" data-page="shelves"><span>▥</span><small>Полки</small></button>
+    <button class="mobile-nav-link" data-page="timer"><span>◷</span><small>Таймер</small></button>
     <button class="mobile-nav-link" data-page="marathon"><span>◷</span><small>Марафон</small></button>
     <button class="mobile-nav-link" data-page="profile"><span>○</span><small>Профиль</small></button>
   </nav>

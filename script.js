@@ -223,12 +223,17 @@
   const SESSION_KEY = "bookly-demo-session-v1";
   let accounts = loadAccounts();
   let activeAccount = readActiveAccount(accounts);
+  let timerData = loadTimerData();
   let readingStatsByUser = loadReadingStatsByUser();
   let readingStatsOwner = readingStatsUserKey(activeAccount);
   let readingStats = normalizeReadingStats(readingStatsByUser[readingStatsOwner]);
   let readingStatsStorageWarningShown = false;
   if (activeAccount) state.user.name = activeAccount.name;
   let currentPage = "feed";
+  let currentTimerPreset = 25;
+  let timerInterval = null;
+  let timerAudioContext = null;
+  let timerCelebrationTimeout = null;
   let currentShelf = "reading";
   let currentGenre = "all";
   let catalogMode = "books";
@@ -525,6 +530,7 @@
     }
     activeAccount = account;
     activateReadingStats(activeAccount);
+    activateTimerData();
     state.user.name = account.name;
     saveState();
     showAuthentication();
@@ -616,6 +622,7 @@
     document.getElementById("logout-button").addEventListener("click", () => {
       try {
         localStorage.removeItem(SESSION_KEY);
+        pauseTimerSession();
         activeAccount = null;
         showAuthentication();
         document.getElementById("login-form").reset();
@@ -709,6 +716,426 @@
     button.setAttribute("aria-pressed", String(dark));
   }
 
+  function timerStorageKey() {
+    return `bookly-timer-v1-${encodeURIComponent(readingStatsUserKey(activeAccount))}`;
+  }
+
+  function emptyTimerData() {
+    return { sessions: [], goalMinutes: 15, soundEnabled: false, active: null };
+  }
+
+  function normalizeTimerData(value) {
+    const saved = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    const sessions = Array.isArray(saved.sessions) ? saved.sessions.filter(session =>
+      session && typeof session.id === "string" &&
+      typeof session.title === "string" &&
+      typeof session.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(session.date) &&
+      Number.isFinite(Number(session.durationSeconds)) && Number(session.durationSeconds) > 0 &&
+      typeof session.startedAt === "string" && !Number.isNaN(Date.parse(session.startedAt)) &&
+      typeof session.endedAt === "string" && !Number.isNaN(Date.parse(session.endedAt))
+    ).map(session => ({
+      id: session.id,
+      title: session.title,
+      date: session.date,
+      durationSeconds: Math.floor(Number(session.durationSeconds)),
+      startedAt: session.startedAt,
+      endedAt: session.endedAt
+    })) : [];
+    let active = null;
+    if (saved.active && typeof saved.active === "object") {
+      const item = saved.active;
+      const plannedSeconds = Number(item.plannedSeconds);
+      const remainingMs = Number(item.remainingMs);
+      if (Number.isInteger(plannedSeconds) && plannedSeconds >= 60 && plannedSeconds <= 10800 &&
+        Number.isFinite(remainingMs) && remainingMs >= 0 && remainingMs <= plannedSeconds * 1000 &&
+        typeof item.startedAt === "string" && !Number.isNaN(Date.parse(item.startedAt)) &&
+        typeof item.bookTitle === "string") {
+        active = {
+          plannedSeconds,
+          remainingMs: Math.floor(remainingMs),
+          deadlineAt: typeof item.deadlineAt === "string" && !Number.isNaN(Date.parse(item.deadlineAt)) ? item.deadlineAt : "",
+          paused: Boolean(item.paused),
+          startedAt: item.startedAt,
+          bookId: typeof item.bookId === "string" ? item.bookId : "",
+          bookTitle: item.bookTitle
+        };
+        if (!active.paused && !active.deadlineAt) active = null;
+      }
+    }
+    const goalMinutes = Number(saved.goalMinutes);
+    return {
+      sessions,
+      goalMinutes: Number.isInteger(goalMinutes) && goalMinutes >= 1 && goalMinutes <= 600 ? goalMinutes : 15,
+      soundEnabled: Boolean(saved.soundEnabled),
+      active
+    };
+  }
+
+  function loadTimerData() {
+    try {
+      return normalizeTimerData(JSON.parse(localStorage.getItem(timerStorageKey()) || "null"));
+    } catch (error) {
+      console.warn("BOOKLY: не удалось прочитать данные таймера.", error);
+      return emptyTimerData();
+    }
+  }
+
+  function saveTimerData() {
+    try {
+      localStorage.setItem(timerStorageKey(), JSON.stringify(timerData));
+      return true;
+    } catch (error) {
+      console.error("BOOKLY: не удалось сохранить данные таймера.", error);
+      showToast("Не получилось сохранить данные таймера.");
+      return false;
+    }
+  }
+
+  function activateTimerData() {
+    timerData = loadTimerData();
+    renderTimerBooks();
+    syncTimerSettings();
+    updateTimerDisplay();
+    updateTimerStatistics();
+    startTimerTicker();
+  }
+
+  function renderTimerBooks() {
+    const select = document.getElementById("timer-book-select");
+    const readingBooks = state.shelves.reading.map(getBook).filter(Boolean);
+    const readingIds = new Set(readingBooks.map(book => book.id));
+    const catalogBooks = [...books, ...getUserGutenbergBooks()].filter(book => !readingIds.has(book.id));
+    const option = book => `<option value="${escapeHTML(book.id)}">${escapeHTML(book.title)}${book.author ? ` — ${escapeHTML(book.author)}` : ""}</option>`;
+    select.innerHTML = `<option value="">Без книги</option>${readingBooks.length ? `<optgroup label="Читаю">${readingBooks.map(option).join("")}</optgroup>` : ""}<optgroup label="Каталог">${catalogBooks.map(option).join("")}</optgroup>`;
+  }
+
+  function syncTimerSettings() {
+    const sound = document.getElementById("timer-sound");
+    const goal = document.getElementById("timer-daily-goal");
+    const customGoalWrap = document.getElementById("timer-custom-goal-wrap");
+    sound.checked = timerData.soundEnabled;
+    const goalValue = [15, 30, 45, 60].includes(timerData.goalMinutes) ? String(timerData.goalMinutes) : "custom";
+    goal.value = goalValue;
+    customGoalWrap.hidden = goalValue !== "custom";
+    document.getElementById("timer-custom-goal").value = goalValue === "custom" ? timerData.goalMinutes : 90;
+    document.querySelectorAll("[data-timer-preset]").forEach(button => {
+      button.classList.toggle("active", Number(button.dataset.timerPreset) === currentTimerPreset);
+      button.setAttribute("aria-pressed", String(Number(button.dataset.timerPreset) === currentTimerPreset));
+    });
+    document.getElementById("timer-custom-toggle").checked = false;
+    document.getElementById("timer-custom-minutes").disabled = true;
+    if (timerData.active) {
+      document.getElementById("timer-book-select").value = timerData.active.bookId;
+    } else {
+      document.getElementById("timer-book-select").value = "";
+    }
+  }
+
+  function currentTimerRemainingMs() {
+    if (!timerData.active) return 0;
+    if (timerData.active.paused) return timerData.active.remainingMs;
+    return Math.max(0, Date.parse(timerData.active.deadlineAt) - Date.now());
+  }
+
+  function updateTimerDisplay() {
+    const active = timerData.active;
+    const remaining = currentTimerRemainingMs();
+    const seconds = Math.ceil(remaining / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const secondsPart = seconds % 60;
+    document.getElementById("timer-time").textContent = `${String(minutes).padStart(2, "0")}:${String(secondsPart).padStart(2, "0")}`;
+    document.getElementById("timer-ring-progress").style.strokeDashoffset = `${565.49 * (active ? 1 - remaining / (active.plannedSeconds * 1000) : 0)}`;
+    document.getElementById("timer-live-dot").classList.toggle("active", Boolean(active && !active.paused));
+    document.getElementById("timer-book-label").textContent = active
+      ? active.bookTitle || "Свободная сессия"
+      : "Сессия ещё не началась";
+    document.getElementById("timer-clock-caption").textContent = active && active.paused ? "НА ПАУЗЕ" : active ? "МИНУТ ДО ПАУЗЫ" : "ВРЕМЯ ДЛЯ ЧТЕНИЯ";
+    document.getElementById("timer-session-status").textContent = active
+      ? active.paused ? "Передохни — книга подождёт." : "Один спокойный отрезок времени — только для тебя."
+      : "Выбери время и книгу — или просто начни читать.";
+    document.getElementById("timer-start").hidden = Boolean(active);
+    document.getElementById("timer-pause").hidden = !active || active.paused;
+    document.getElementById("timer-resume").hidden = !active || !active.paused;
+    document.getElementById("timer-finish").hidden = !active;
+    document.getElementById("timer-reset").hidden = !active;
+    document.querySelectorAll("[data-timer-preset]").forEach(button => { button.disabled = Boolean(active); });
+    document.getElementById("timer-custom-toggle").disabled = Boolean(active);
+    document.getElementById("timer-custom-minutes").disabled = Boolean(active) || !document.getElementById("timer-custom-toggle").checked;
+    document.getElementById("timer-book-select").disabled = Boolean(active);
+  }
+
+  function timerSecondsOnDate(dateKey) {
+    return timerData.sessions.reduce((sum, session) => sum + (session.date === dateKey ? session.durationSeconds : 0), 0);
+  }
+
+  function updateTimerGoalProgress(celebrate = false) {
+    const todaySeconds = timerSecondsOnDate(localDateKey(new Date()));
+    const goalSeconds = timerData.goalMinutes * 60;
+    const percent = Math.min(100, Math.round(todaySeconds / goalSeconds * 100));
+    const progress = document.getElementById("timer-goal-progress");
+    progress.setAttribute("aria-valuenow", String(percent));
+    document.getElementById("timer-goal-progress-fill").style.width = `${percent}%`;
+    document.getElementById("timer-goal-count").textContent = `${Math.floor(todaySeconds / 60)} / ${timerData.goalMinutes} мин`;
+    document.getElementById("timer-goal-percent").textContent = `${percent}%`;
+    const message = document.getElementById("timer-goal-message");
+    message.textContent = percent >= 100 ? "Сегодняшняя цель выполнена. Горжусь твоим ритмом!" : "Каждая страница приближает к цели.";
+    message.classList.toggle("complete", percent >= 100);
+    if (celebrate && percent >= 100) {
+      message.classList.remove("celebration");
+      void message.offsetWidth;
+      message.classList.add("celebration");
+      clearTimeout(timerCelebrationTimeout);
+      timerCelebrationTimeout = setTimeout(() => message.classList.remove("celebration"), 1800);
+    }
+  }
+
+  function updateTimerStatistics() {
+    const now = new Date();
+    const today = localDateKey(now);
+    const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    const weekStartKey = localDateKey(weekStart);
+    const month = localMonthKey(now);
+    const totals = timerData.sessions.reduce((result, session) => {
+      result.total += session.durationSeconds;
+      if (session.date === today) result.today += session.durationSeconds;
+      if (session.date >= weekStartKey && session.date <= today) result.week += session.durationSeconds;
+      if (session.date.slice(0, 7) === month) result.month += session.durationSeconds;
+      return result;
+    }, { today: 0, week: 0, month: 0, total: 0 });
+    document.getElementById("timer-stat-today").textContent = formatReadingDuration(totals.today);
+    document.getElementById("timer-stat-week").textContent = formatReadingDuration(totals.week);
+    document.getElementById("timer-stat-month").textContent = formatReadingDuration(totals.month);
+    document.getElementById("timer-stat-total").textContent = formatReadingDuration(totals.total);
+    document.getElementById("timer-session-count").textContent = `${timerData.sessions.length} ${pluralize(timerData.sessions.length, ["завершённая сессия", "завершённые сессии", "завершённых сессий"])}`;
+    updateTimerGoalProgress();
+    renderTimerHistory();
+  }
+
+  function renderTimerHistory() {
+    const list = document.getElementById("timer-history-list");
+    const sessions = [...timerData.sessions].sort((first, second) => second.endedAt.localeCompare(first.endedAt));
+    document.getElementById("timer-history-count").textContent = `${sessions.length} ${pluralize(sessions.length, ["запись", "записи", "записей"])}`;
+    list.innerHTML = sessions.length ? sessions.map(session => {
+      const started = new Date(session.startedAt);
+      const ended = new Date(session.endedAt);
+      const date = new Date(`${session.date}T12:00:00`);
+      return `<article class="timer-history-item"><div class="timer-history-date"><strong>${escapeHTML(date.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }))}</strong><small>${escapeHTML(date.toLocaleDateString("ru-RU", { year: "numeric" }))}</small></div><div class="timer-history-book"><strong>${escapeHTML(session.title || "Свободное чтение")}</strong><small>${started.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })} — ${ended.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}</small></div><span class="timer-history-duration">${escapeHTML(formatReadingDuration(session.durationSeconds))}</span><button class="timer-history-delete" type="button" data-delete-timer-session="${escapeHTML(session.id)}" aria-label="Удалить сессию ${escapeHTML(session.title || "чтения")}">×</button></article>`;
+    }).join("") : `<p class="timer-history-empty">Здесь появятся сессии, которые ты завершишь.</p>`;
+  }
+
+  function updateTimer() {
+    if (timerData.active && !timerData.active.paused && currentTimerRemainingMs() <= 0) {
+      finishTimerSession(true);
+      return;
+    }
+    updateTimerDisplay();
+  }
+
+  function startTimerTicker() {
+    clearInterval(timerInterval);
+    if (timerData.active && !timerData.active.paused) timerInterval = setInterval(updateTimer, 1000);
+    updateTimer();
+  }
+
+  function initializeTimerAudio() {
+    const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContextConstructor) return;
+    try {
+      if (!timerAudioContext) timerAudioContext = new AudioContextConstructor();
+      if (timerAudioContext.state === "suspended") timerAudioContext.resume();
+    } catch (error) {
+      console.warn("BOOKLY: не удалось подготовить звук таймера.", error);
+    }
+  }
+
+  function playTimerSound() {
+    if (!timerData.soundEnabled) return;
+    initializeTimerAudio();
+    if (!timerAudioContext) {
+      showToast("Этот браузер не поддерживает звук таймера.");
+      return;
+    }
+    try {
+      const startAt = timerAudioContext.currentTime;
+      [660, 880, 990].forEach((frequency, index) => {
+        const oscillator = timerAudioContext.createOscillator();
+        const gain = timerAudioContext.createGain();
+        const noteStart = startAt + index * 0.18;
+        oscillator.type = "sine";
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, noteStart);
+        gain.gain.exponentialRampToValueAtTime(0.16, noteStart + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.16);
+        oscillator.connect(gain);
+        gain.connect(timerAudioContext.destination);
+        oscillator.start(noteStart);
+        oscillator.stop(noteStart + 0.17);
+      });
+    } catch (error) {
+      console.warn("BOOKLY: не удалось воспроизвести звук таймера.", error);
+      showToast("Не удалось воспроизвести звук окончания.");
+    }
+  }
+
+  function startTimerSession() {
+    const custom = document.getElementById("timer-custom-toggle").checked;
+    const customInput = document.getElementById("timer-custom-minutes");
+    const presetButton = document.querySelector(".timer-preset.active");
+    const durationMinutes = custom ? Number(customInput.value) : Number(presetButton && presetButton.dataset.timerPreset);
+    if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 180) {
+      customInput.setAttribute("aria-invalid", "true");
+      customInput.focus();
+      showToast("Укажи длительность от 1 до 180 минут.");
+      return;
+    }
+    customInput.removeAttribute("aria-invalid");
+    if (timerData.soundEnabled) initializeTimerAudio();
+    const selectedBook = getBook(document.getElementById("timer-book-select").value);
+    const now = new Date();
+    const plannedSeconds = durationMinutes * 60;
+    timerData.active = {
+      plannedSeconds,
+      remainingMs: plannedSeconds * 1000,
+      deadlineAt: new Date(now.getTime() + plannedSeconds * 1000).toISOString(),
+      paused: false,
+      startedAt: now.toISOString(),
+      bookId: selectedBook ? selectedBook.id : "",
+      bookTitle: selectedBook ? selectedBook.title : ""
+    };
+    saveTimerData();
+    updateTimerDisplay();
+    startTimerTicker();
+  }
+
+  function pauseTimerSession() {
+    if (!timerData.active || timerData.active.paused) return;
+    const remainingMs = currentTimerRemainingMs();
+    if (remainingMs <= 0) {
+      finishTimerSession(true);
+      return;
+    }
+    timerData.active.remainingMs = remainingMs;
+    timerData.active.deadlineAt = "";
+    timerData.active.paused = true;
+    saveTimerData();
+    startTimerTicker();
+  }
+
+  function resumeTimerSession() {
+    if (!timerData.active || !timerData.active.paused) return;
+    timerData.active.deadlineAt = new Date(Date.now() + timerData.active.remainingMs).toISOString();
+    timerData.active.paused = false;
+    if (timerData.soundEnabled) initializeTimerAudio();
+    saveTimerData();
+    startTimerTicker();
+  }
+
+  function finishTimerSession(completed) {
+    const active = timerData.active;
+    if (!active) return;
+    const remainingMs = completed ? 0 : currentTimerRemainingMs();
+    const durationSeconds = Math.floor((active.plannedSeconds * 1000 - remainingMs) / 1000);
+    const today = localDateKey(new Date());
+    const previousTodaySeconds = timerSecondsOnDate(today);
+    if (durationSeconds > 0) {
+      timerData.sessions.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        title: active.bookTitle || "",
+        date: today,
+        durationSeconds,
+        startedAt: active.startedAt,
+        endedAt: new Date().toISOString()
+      });
+    }
+    timerData.active = null;
+    saveTimerData();
+    clearInterval(timerInterval);
+    timerInterval = null;
+    updateTimerDisplay();
+    updateTimerStatistics();
+    const reachedGoal = previousTodaySeconds < timerData.goalMinutes * 60 && timerSecondsOnDate(today) >= timerData.goalMinutes * 60;
+    if (reachedGoal) updateTimerGoalProgress(true);
+    if (durationSeconds > 0) playTimerSound();
+    if (completed) {
+      showToast("Сессия завершена. Отличная работа!");
+    } else if (durationSeconds > 0) {
+      showToast("Время чтения сохранено в истории.");
+    }
+  }
+
+  function resetTimerSession() {
+    if (!timerData.active) return;
+    timerData.active = null;
+    saveTimerData();
+    clearInterval(timerInterval);
+    timerInterval = null;
+    updateTimerDisplay();
+  }
+
+  function initializeTimer() {
+    renderTimerBooks();
+    syncTimerSettings();
+    updateTimerStatistics();
+    document.querySelectorAll("[data-timer-preset]").forEach(button => button.addEventListener("click", () => {
+      currentTimerPreset = Number(button.dataset.timerPreset);
+      document.querySelectorAll("[data-timer-preset]").forEach(preset => {
+        const selected = preset === button;
+        preset.classList.toggle("active", selected);
+        preset.setAttribute("aria-pressed", String(selected));
+      });
+      document.getElementById("timer-custom-toggle").checked = false;
+      document.getElementById("timer-custom-minutes").disabled = true;
+    }));
+    document.getElementById("timer-custom-toggle").addEventListener("change", event => {
+      document.getElementById("timer-custom-minutes").disabled = !event.target.checked || Boolean(timerData.active);
+      document.querySelectorAll("[data-timer-preset]").forEach(button => {
+        const selected = !event.target.checked && Number(button.dataset.timerPreset) === currentTimerPreset;
+        button.classList.toggle("active", selected);
+        button.setAttribute("aria-pressed", String(selected));
+      });
+    });
+    document.getElementById("timer-start").addEventListener("click", startTimerSession);
+    document.getElementById("timer-pause").addEventListener("click", pauseTimerSession);
+    document.getElementById("timer-resume").addEventListener("click", resumeTimerSession);
+    document.getElementById("timer-finish").addEventListener("click", () => finishTimerSession(false));
+    document.getElementById("timer-reset").addEventListener("click", resetTimerSession);
+    document.getElementById("timer-sound").addEventListener("change", event => {
+      timerData.soundEnabled = event.target.checked;
+      if (timerData.soundEnabled) initializeTimerAudio();
+      saveTimerData();
+    });
+    document.getElementById("timer-daily-goal").addEventListener("change", event => {
+      const customWrap = document.getElementById("timer-custom-goal-wrap");
+      customWrap.hidden = event.target.value !== "custom";
+      if (event.target.value !== "custom") {
+        timerData.goalMinutes = Number(event.target.value);
+        saveTimerData();
+        updateTimerGoalProgress();
+      }
+    });
+    document.getElementById("timer-custom-goal").addEventListener("change", event => {
+      const minutes = Number(event.target.value);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 600) {
+        event.target.setAttribute("aria-invalid", "true");
+        showToast("Укажи цель от 1 до 600 минут.");
+        return;
+      }
+      event.target.removeAttribute("aria-invalid");
+      timerData.goalMinutes = minutes;
+      saveTimerData();
+      updateTimerGoalProgress();
+    });
+    document.getElementById("timer-history-list").addEventListener("click", event => {
+      const button = event.target.closest("[data-delete-timer-session]");
+      if (!button) return;
+      timerData.sessions = timerData.sessions.filter(session => session.id !== button.dataset.deleteTimerSession);
+      saveTimerData();
+      updateTimerStatistics();
+      showToast("Сессия удалена из истории.");
+    });
+    startTimerTicker();
+  }
+
   function toggleFavoriteBook(bookId) {
     const isFavorite = state.favoriteBookIds.includes(bookId);
     state.favoriteBookIds = isFavorite
@@ -736,7 +1163,7 @@
   }
 
   function navigate(page, preserveCatalog = false) {
-    const allowed = ["feed", "catalog", "book", "shelves", "marathon", "profile"];
+    const allowed = ["feed", "catalog", "book", "shelves", "timer", "marathon", "profile"];
     if (!allowed.includes(page)) return;
     if (page === "catalog" && !preserveCatalog) {
       catalogMode = "books";
@@ -750,11 +1177,16 @@
     currentPage = page;
     document.querySelectorAll(".page").forEach(section => section.classList.toggle("active", section.id === `page-${page}`));
     document.querySelectorAll("[data-page]").forEach(button => button.classList.toggle("active", button.dataset.page === page));
-    const labels = { feed: "Лента", catalog: "Каталог книг", book: "Страница книги", shelves: "Мои полки", marathon: "Марафон", profile: "Профиль" };
+    const labels = { feed: "Лента", catalog: "Каталог книг", book: "Страница книги", shelves: "Мои полки", timer: "Таймер чтения", marathon: "Марафон", profile: "Профиль" };
     document.getElementById("current-breadcrumb").textContent = labels[page];
     if (page === "catalog") renderCatalog();
     if (page === "book") renderBookDetail();
     if (page === "shelves") renderShelves();
+    if (page === "timer") {
+      renderTimerBooks();
+      updateTimerDisplay();
+      updateTimerStatistics();
+    }
     if (page === "profile") renderProfile();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -3184,6 +3616,7 @@
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") pauseReaderActivity();
     else startReaderActivity();
+    updateTimer();
   });
   window.addEventListener("pagehide", pauseReaderActivity);
   window.addEventListener("resize", scheduleReaderRepagination);
@@ -3594,6 +4027,7 @@
   });
 
   applyAppTheme();
+  initializeTimer();
   renderGenreControls();
   renderCatalog();
   renderFeed();
@@ -3611,6 +4045,7 @@
   seedAdminAccount().then(() => {
     activeAccount = readActiveAccount(accounts);
     activateReadingStats(activeAccount);
+    activateTimerData();
     if (activeAccount) state.user.name = activeAccount.name;
     updateDashboard();
     renderProfile();
@@ -3619,6 +4054,7 @@
     console.error("BOOKLY: не удалось подготовить демонстрационный аккаунт администратора.", error);
     activeAccount = readActiveAccount(accounts);
     activateReadingStats(activeAccount);
+    activateTimerData();
     initializeAuthentication();
     if (!activeAccount) setAuthError("register", "Не удалось подготовить аккаунт администратора в локальном хранилище.");
   });
