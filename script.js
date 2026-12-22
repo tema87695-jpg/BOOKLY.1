@@ -2169,7 +2169,7 @@
     if (!(sourceData instanceof Uint8Array) || !sourceData.length) throw new Error("Для этой книги нет сохранённого EPUB-файла.");
     const binary = sourceData.buffer.slice(sourceData.byteOffset, sourceData.byteOffset + sourceData.byteLength);
     const renderToken = ++readerBinaryRenderToken;
-    readerEpubBook = window.ePub(binary, { openAs: "epub" });
+    readerEpubBook = window.ePub(binary);
     await readerEpubBook.ready;
     readerEpubNavigation = flattenEpubNavigation((await readerEpubBook.loaded.navigation).toc);
     if (renderToken !== readerBinaryRenderToken) return;
