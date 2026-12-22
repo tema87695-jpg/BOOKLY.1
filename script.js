@@ -746,7 +746,7 @@
       const item = saved.active;
       const plannedSeconds = Number(item.plannedSeconds);
       const remainingMs = Number(item.remainingMs);
-      if (Number.isInteger(plannedSeconds) && plannedSeconds >= 60 && plannedSeconds <= 10800 &&
+      if (Number.isInteger(plannedSeconds) && plannedSeconds >= 60 && plannedSeconds <= 86400 &&
         Number.isFinite(remainingMs) && remainingMs >= 0 && remainingMs <= plannedSeconds * 1000 &&
         typeof item.startedAt === "string" && !Number.isNaN(Date.parse(item.startedAt)) &&
         typeof item.bookTitle === "string") {
@@ -868,6 +868,10 @@
     return timerData.sessions.reduce((sum, session) => sum + (session.date === dateKey ? session.durationSeconds : 0), 0);
   }
 
+  function formatTimerStatDuration(seconds) {
+    return seconds > 0 ? formatReadingDuration(seconds) : "0 мин";
+  }
+
   function updateTimerGoalProgress(celebrate = false) {
     const todaySeconds = timerSecondsOnDate(localDateKey(new Date()));
     const goalSeconds = timerData.goalMinutes * 60;
@@ -902,10 +906,10 @@
       if (session.date.slice(0, 7) === month) result.month += session.durationSeconds;
       return result;
     }, { today: 0, week: 0, month: 0, total: 0 });
-    document.getElementById("timer-stat-today").textContent = formatReadingDuration(totals.today);
-    document.getElementById("timer-stat-week").textContent = formatReadingDuration(totals.week);
-    document.getElementById("timer-stat-month").textContent = formatReadingDuration(totals.month);
-    document.getElementById("timer-stat-total").textContent = formatReadingDuration(totals.total);
+    document.getElementById("timer-stat-today").textContent = formatTimerStatDuration(totals.today);
+    document.getElementById("timer-stat-week").textContent = formatTimerStatDuration(totals.week);
+    document.getElementById("timer-stat-month").textContent = formatTimerStatDuration(totals.month);
+    document.getElementById("timer-stat-total").textContent = formatTimerStatDuration(totals.total);
     document.getElementById("timer-session-count").textContent = `${timerData.sessions.length} ${pluralize(timerData.sessions.length, ["завершённая сессия", "завершённые сессии", "завершённых сессий"])}`;
     updateTimerGoalProgress();
     renderTimerHistory();
@@ -987,10 +991,10 @@
     const customInput = document.getElementById("timer-custom-minutes");
     const presetButton = document.querySelector(".timer-preset.active");
     const durationMinutes = custom ? Number(customInput.value) : Number(presetButton && presetButton.dataset.timerPreset);
-    if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 180) {
+    if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440) {
       customInput.setAttribute("aria-invalid", "true");
       customInput.focus();
-      showToast("Укажи длительность от 1 до 180 минут.");
+      showToast("Укажи длительность от 1 до 1440 минут.");
       return;
     }
     customInput.removeAttribute("aria-invalid");
