@@ -388,6 +388,8 @@
           <p class="reader-source-note" id="reader-source-note">ПОЛНЫЙ ТЕКСТ КНИГИ</p>
           <h1 id="reader-chapter-title"></h1>
           <div class="reader-page-text" id="reader-page-text"></div>
+          <div class="reader-epub-view" id="reader-epub" hidden></div>
+          <div class="reader-pdf-view" id="reader-pdf" hidden><canvas id="reader-pdf-canvas"></canvas></div>
         </article>
         <section class="reader-audio card hidden" id="reader-audio">
           <div class="audio-heading"><div><p class="eyebrow">БРАУЗЕРНАЯ ОЗВУЧКА</p><h2>Слушай эту историю</h2></div><span class="audio-wave" aria-hidden="true">▂ ▅ ▃ ▇ ▄</span></div>
@@ -533,6 +535,8 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="vendor/fflate/fflate.js"></script>
   <script src="vendor/pdfjs/pdf.min.js"></script>
+  <script src="vendor/jszip/jszip.min.js"></script>
+  <script src="vendor/epubjs/epub.min.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

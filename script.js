@@ -275,6 +275,16 @@
   let readerPages = [];
   let readerChapters = [];
   let readerDocument = null;
+  let readerBinaryFormat = "";
+  let readerDisplayMode = "text";
+  let readerEpubBook = null;
+  let readerEpubRendition = null;
+  let readerEpubLocation = null;
+  let readerEpubNavigation = [];
+  let readerPdfDocument = null;
+  let readerPdfPageIndex = 0;
+  let readerPdfRenderTask = null;
+  let readerBinaryRenderToken = 0;
   let readerSourceController = null;
   const readerSourceLookupCache = new Map();
   let readerDatabasePromise = null;
@@ -1714,11 +1724,16 @@
   }
 
   function startReaderActivity() {
-    if (document.getElementById("reader-screen").hidden || document.visibilityState === "hidden" || !readerPages.length) return;
+    const hasReadablePage = readerPages.length || (readerDisplayMode === "binary" && (readerPdfDocument || readerEpubRendition));
+    if (document.getElementById("reader-screen").hidden || document.visibilityState === "hidden" || !hasReadablePage) return;
     if (readerActivityTimer) clearInterval(readerActivityTimer);
     if (!readerCurrentPageKey && selectedBook) {
-      const location = getReaderLocation(selectedBook.id);
-      readerCurrentPageKey = `${selectedBook.id}:${getReaderPageNumber(location.pageIndex)}`;
+      const pageNumber = readerDisplayMode === "binary" && readerBinaryFormat === "PDF"
+        ? readerPdfPageIndex + 1
+        : readerDisplayMode === "binary" && readerBinaryFormat === "EPUB"
+          ? getEpubActivityPageNumber()
+          : getReaderPageNumber(getReaderLocation(selectedBook.id).pageIndex);
+      readerCurrentPageKey = `${selectedBook.id}:${pageNumber}`;
       readerPageActiveMs = 0;
     }
     readerClockRunning = true;
@@ -1740,7 +1755,21 @@
   }
 
   function renderReader() {
-    if (!selectedBook || !readerPages.length) return;
+    if (!selectedBook || (!readerPages.length && readerDisplayMode !== "binary")) return;
+    if (readerDisplayMode === "binary") {
+      if (readerBinaryFormat === "EPUB" && readerEpubRendition) renderEpubReaderState();
+      else if (readerBinaryFormat === "PDF" && readerPdfDocument) {
+        renderPdfReaderPage(readerPdfPageIndex).catch(error => {
+          console.error("BOOKLY: не удалось отобразить страницу PDF.", error);
+          showToast("Не удалось отобразить страницу PDF.");
+        });
+      }
+      return;
+    }
+    document.getElementById("reader-paper").dataset.renderMode = "text";
+    document.getElementById("reader-page-text").hidden = false;
+    document.getElementById("reader-epub").hidden = true;
+    document.getElementById("reader-pdf").hidden = true;
     const bookId = selectedBook.id;
     const location = getReaderLocation(bookId);
     const page = readerPages[location.pageIndex];
@@ -1817,17 +1846,399 @@
     updateAudioStatus();
   }
 
+  function setReaderDisplayMode(mode) {
+    if (mode === "text") {
+      if (!readerPages.length) {
+        showToast("В этом документе нет текстового слоя для озвучивания.");
+        return;
+      }
+      readerDisplayMode = "text";
+      document.getElementById("reader-paper").dataset.renderMode = "text";
+      document.getElementById("reader-audio").classList.remove("hidden");
+      document.getElementById("reader-mode-read").classList.remove("active");
+      document.getElementById("reader-mode-listen").classList.add("active");
+      renderReader();
+      return;
+    }
+
+    stopSpeech();
+    document.getElementById("reader-audio").classList.add("hidden");
+    document.getElementById("reader-mode-read").classList.add("active");
+    document.getElementById("reader-mode-listen").classList.remove("active");
+    document.getElementById("reader-toc").hidden = true;
+    document.getElementById("reader-settings").hidden = true;
+    if (!readerBinaryFormat) {
+      readerDisplayMode = "text";
+      renderReader();
+      return;
+    }
+
+    const saved = state.readerProgress[selectedBook.id] || {};
+    if (readerBinaryFormat === "PDF") {
+      const percent = readerText.length ? getReaderLocation(selectedBook.id).offset / readerText.length : 0;
+      const pageIndex = readerPages.length
+        ? Math.round(percent * Math.max(0, readerPdfDocument.numPages - 1))
+        : readerPdfPageIndex;
+      renderPdfReaderPage(pageIndex).catch(showReaderRenderError);
+      return;
+    }
+    readerDisplayMode = "binary";
+    document.getElementById("reader-paper").dataset.renderMode = "epub";
+    const offset = getReaderLocation(selectedBook.id).offset;
+    const percentage = readerText.length ? offset / readerText.length : 0;
+    const cfi = readerEpubBook?.locations?.cfiFromPercentage?.(percentage) || saved.cfi;
+    if (cfi) readerEpubRendition.display(cfi).catch(showReaderRenderError);
+    else renderEpubReaderState();
+  }
+
+  function getEpubActivityPageNumber() {
+    const location = readerEpubLocation?.start;
+    if (!location) return 1;
+    if (Number.isInteger(location.location)) return location.location + 1;
+    const displayed = location.displayed || {};
+    return Math.max(1, (Number(location.index) || 0) * 10000 + (Number(displayed.page) || 1));
+  }
+
+  function setReaderPageElements(pageNumber, pageCount, chapterLabel, percent) {
+    const safePageCount = Math.max(1, Number(pageCount) || 1);
+    const safePageNumber = Math.max(1, Math.min(Number(pageNumber) || 1, safePageCount));
+    const boundedPercent = Math.max(0, Math.min(100, Number(percent) || 0));
+    document.getElementById("reader-chapter-status").textContent = chapterLabel;
+    document.getElementById("reader-page-input").value = safePageNumber;
+    document.getElementById("reader-page-input").max = safePageCount;
+    document.getElementById("reader-page-status").textContent = `из ${safePageCount}`;
+    document.getElementById("reader-progress-fill").style.width = `${boundedPercent}%`;
+    document.getElementById("reader-progress-label").textContent = `${Math.round(boundedPercent)}% прочитано`;
+    document.getElementById("reader-prev").disabled = safePageNumber <= 1;
+    document.getElementById("reader-next").disabled = safePageNumber >= safePageCount;
+  }
+
+  function renderEpubReaderState() {
+    const location = readerEpubLocation;
+    if (!location?.start) return;
+    const start = location.start;
+    const displayed = start.displayed || {};
+    const pageNumber = Number(displayed.page) || 1;
+    const pageCount = Number(displayed.total) || pageNumber;
+    const cfi = start.cfi || "";
+    const percent = Number.isFinite(start.percentage)
+      ? start.percentage * 100
+      : Number(readerEpubBook?.locations?.percentageFromCfi?.(cfi)) * 100 || 0;
+    const chapter = readerEpubNavigation.find(item => item.href && start.href && item.href.split("#")[0] === start.href.split("#")[0]);
+    document.getElementById("reader-book-title").textContent = selectedBook.title;
+    document.getElementById("reader-chapter-status").textContent = chapter?.label || `Раздел ${Number(start.index) + 1 || 1}`;
+    document.getElementById("reader-page-input").value = pageNumber;
+    document.getElementById("reader-page-input").max = pageCount;
+    document.getElementById("reader-page-status").textContent = `из ${pageCount}`;
+    document.getElementById("reader-progress-fill").style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    document.getElementById("reader-progress-label").textContent = `${Math.round(percent)}% прочитано`;
+    document.getElementById("reader-prev").disabled = false;
+    document.getElementById("reader-next").disabled = false;
+    document.getElementById("reader-source-note").textContent = readerDocument?.format
+      ? `ИМПОРТИРОВАНО · ${readerDocument.format}`
+      : "ЭЛЕКТРОННАЯ КНИГА · EPUB";
+    document.getElementById("reader-chapter-title").hidden = true;
+    document.getElementById("reader-page-text").hidden = true;
+    document.getElementById("reader-epub").hidden = false;
+    document.getElementById("reader-pdf").hidden = true;
+    const storedBookmarks = Array.isArray(state.readerBookmarks[selectedBook.id]) ? state.readerBookmarks[selectedBook.id] : [];
+    const bookmarks = storedBookmarks.filter(mark => readerBinaryFormat === "PDF"
+      ? Number.isInteger(mark?.pageIndex)
+      : typeof mark?.cfi === "string");
+    const bookmarkButton = document.getElementById("reader-bookmark");
+    const isBookmarked = bookmarks.some(mark => mark && mark.cfi === cfi);
+    bookmarkButton.textContent = isBookmarked ? "✓ Закладка добавлена" : "＋ Закладка";
+    bookmarkButton.setAttribute("aria-pressed", String(isBookmarked));
+    document.getElementById("reader-toc-toggle").disabled = !readerEpubNavigation.length;
+    renderBinaryReaderNavigation();
+    const pageNumberForActivity = getEpubActivityPageNumber();
+    updateReaderActivityPage(pageNumberForActivity);
+    if (selectedBook && cfi) {
+      state.readerProgress[selectedBook.id] = {
+        ...(state.readerProgress[selectedBook.id] || {}),
+        offset: Math.round(Math.max(0, Math.min(1, percent / 100)) * readerText.length),
+        cfi,
+        pageNumber,
+        pageCount,
+        percent: Math.round(percent),
+        format: "EPUB"
+      };
+      saveState();
+    }
+  }
+
+  function updateReaderActivityPage(pageNumber) {
+    if (!readerClockRunning || !selectedBook) return;
+    const pageKey = `${selectedBook.id}:${pageNumber}`;
+    if (readerCurrentPageKey === pageKey) return;
+    flushReaderActivity();
+    finishReaderPage();
+    readerCurrentPageKey = pageKey;
+    readerPageActiveMs = 0;
+  }
+
+  function renderBinaryReaderNavigation() {
+    const chapterList = document.getElementById("reader-chapter-list");
+    const bookmarkList = document.getElementById("reader-bookmark-list");
+    chapterList.replaceChildren();
+    const entries = readerBinaryFormat === "PDF"
+      ? (readerDocument?.pdfOutline || []).map(item => ({ ...item, pageIndex: item.pageIndex }))
+      : readerEpubNavigation;
+    entries.forEach((entry, index) => {
+      const button = document.createElement("button");
+      button.className = "reader-toc-link";
+      button.type = "button";
+      button.style.setProperty("--reader-toc-depth", String(Math.min(5, Number(entry.depth) || 0)));
+      const number = document.createElement("span");
+      number.textContent = String(index + 1).padStart(2, "0");
+      const title = document.createElement("span");
+      title.textContent = entry.label || entry.title;
+      button.append(number, title);
+      if (readerBinaryFormat === "PDF") {
+        button.addEventListener("click", () => {
+          renderPdfReaderPage(entry.pageIndex).catch(showReaderRenderError);
+          document.getElementById("reader-toc").hidden = true;
+        });
+      } else {
+        button.addEventListener("click", () => {
+          readerEpubRendition.display(entry.href).catch(showReaderRenderError);
+          document.getElementById("reader-toc").hidden = true;
+        });
+      }
+      chapterList.append(button);
+    });
+
+    const storedBookmarks = Array.isArray(state.readerBookmarks[selectedBook.id]) ? state.readerBookmarks[selectedBook.id] : [];
+    const bookmarks = storedBookmarks.filter(mark => readerBinaryFormat === "PDF"
+      ? Number.isInteger(mark?.pageIndex)
+      : typeof mark?.cfi === "string");
+    bookmarkList.replaceChildren();
+    bookmarks.forEach((mark, index) => {
+      const button = document.createElement("button");
+      button.className = "reader-bookmark-link";
+      button.type = "button";
+      const label = document.createElement("span");
+      const pageNumber = readerBinaryFormat === "PDF" ? Number(mark.pageIndex) + 1 : Number(mark.pageNumber) || index + 1;
+      label.textContent = `Страница ${pageNumber}`;
+      const arrow = document.createElement("i");
+      arrow.textContent = "→";
+      button.append(label, arrow);
+      button.addEventListener("click", () => {
+        if (readerBinaryFormat === "PDF") renderPdfReaderPage(mark.pageIndex).catch(showReaderRenderError);
+        else readerEpubRendition.display(mark.cfi).catch(showReaderRenderError);
+      });
+      bookmarkList.append(button);
+    });
+    if (!bookmarks.length) {
+      const empty = document.createElement("p");
+      empty.className = "reader-empty-note";
+      empty.textContent = "Добавленные закладки появятся здесь.";
+      bookmarkList.append(empty);
+    }
+  }
+
+  function showReaderRenderError(error) {
+    console.error("BOOKLY: ошибка отрисовки книги.", error);
+    showToast(error instanceof Error ? error.message : "Не удалось отобразить страницу книги.");
+  }
+
+  function saveBinaryReaderProgress(progress) {
+    if (!selectedBook) return;
+    state.readerProgress[selectedBook.id] = {
+      ...(state.readerProgress[selectedBook.id] || {}),
+      ...progress
+    };
+    saveState();
+  }
+
+  async function renderPdfReaderPage(pageIndex) {
+    if (!readerPdfDocument || !selectedBook || pageIndex < 0 || pageIndex >= readerPdfDocument.numPages) return;
+    const renderToken = ++readerBinaryRenderToken;
+    if (readerPdfRenderTask) readerPdfRenderTask.cancel();
+    readerDisplayMode = "binary";
+    document.getElementById("reader-paper").dataset.renderMode = "pdf";
+    document.getElementById("reader-pdf").hidden = false;
+    document.getElementById("reader-page-text").hidden = true;
+    const page = await readerPdfDocument.getPage(pageIndex + 1);
+    if (renderToken !== readerBinaryRenderToken) return;
+    const container = document.getElementById("reader-pdf");
+    const canvas = document.getElementById("reader-pdf-canvas");
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("Браузер не смог создать холст для страницы PDF.");
+    const baseViewport = page.getViewport({ scale: 1 });
+    const scale = Math.min(
+      container.clientWidth / baseViewport.width,
+      container.clientHeight / baseViewport.height
+    );
+    if (!Number.isFinite(scale) || scale <= 0) throw new Error("Не удалось определить размер страницы PDF.");
+    const pixelRatio = window.devicePixelRatio || 1;
+    const viewport = page.getViewport({ scale: scale * pixelRatio });
+    const cssWidth = baseViewport.width * scale;
+    const cssHeight = baseViewport.height * scale;
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    canvas.style.width = `${cssWidth}px`;
+    canvas.style.height = `${cssHeight}px`;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    readerPdfPageIndex = pageIndex;
+    const pageNumber = pageIndex + 1;
+    const percent = pageNumber / readerPdfDocument.numPages * 100;
+    document.getElementById("reader-book-title").textContent = selectedBook.title;
+    document.getElementById("reader-source-note").textContent = readerDocument?.format
+      ? `ИМПОРТИРОВАНО · ${readerDocument.format}`
+      : "ЭЛЕКТРОННАЯ КНИГА · PDF";
+    document.getElementById("reader-chapter-title").hidden = true;
+    document.getElementById("reader-page-text").hidden = true;
+    document.getElementById("reader-epub").hidden = true;
+    document.getElementById("reader-pdf").hidden = false;
+    document.getElementById("reader-toc-toggle").disabled = !(readerDocument?.pdfOutline?.length);
+    setReaderPageElements(pageNumber, readerPdfDocument.numPages, "PDF · оригинальная страница", percent);
+    const bookmarks = Array.isArray(state.readerBookmarks[selectedBook.id]) ? state.readerBookmarks[selectedBook.id] : [];
+    const bookmarkButton = document.getElementById("reader-bookmark");
+    const isBookmarked = bookmarks.some(mark => mark && mark.pageIndex === pageIndex);
+    bookmarkButton.textContent = isBookmarked ? "✓ Закладка добавлена" : "＋ Закладка";
+    bookmarkButton.setAttribute("aria-pressed", String(isBookmarked));
+    renderBinaryReaderNavigation();
+    updateReaderActivityPage(pageNumber);
+    saveBinaryReaderProgress({
+      offset: Math.round((pageIndex / Math.max(1, readerPdfDocument.numPages - 1)) * readerText.length),
+      pageIndex,
+      pageNumber,
+      pageCount: readerPdfDocument.numPages,
+      percent: Math.round(percent),
+      format: "PDF"
+    });
+    readerPdfRenderTask = page.render({ canvasContext: context, viewport });
+    try {
+      await readerPdfRenderTask.promise;
+    } catch (error) {
+      if (error?.name !== "RenderingCancelledException") throw error;
+    } finally {
+      if (renderToken === readerBinaryRenderToken) readerPdfRenderTask = null;
+    }
+  }
+
+  async function openPdfReader(documentRecord) {
+    const pdfjs = window.pdfjsLib;
+    if (!pdfjs?.getDocument) throw new Error("Не загрузился локальный PDF.js-ридер.");
+    const sourceData = documentRecord.sourceData;
+    if (!(sourceData instanceof Uint8Array) || !sourceData.length) throw new Error("Для этой книги нет сохранённого PDF-файла.");
+    pdfjs.GlobalWorkerOptions.workerSrc = new URL("vendor/pdfjs/pdf.worker.min.js", document.baseURI).href;
+    const loadingTask = pdfjs.getDocument({ data: new Uint8Array(sourceData), isEvalSupported: false });
+    readerPdfDocument = await loadingTask.promise;
+    readerDisplayMode = "binary";
+    readerBinaryFormat = "PDF";
+    document.getElementById("reader-pdf").hidden = false;
+    document.getElementById("reader-paper").dataset.renderMode = "pdf";
+    const saved = state.readerProgress[selectedBook.id];
+    const savedPercent = readerText.length ? getReaderLocation(selectedBook.id).offset / readerText.length : 0;
+    const pageIndex = Number.isInteger(saved?.pageIndex)
+      ? saved.pageIndex
+      : Math.round(savedPercent * Math.max(0, readerPdfDocument.numPages - 1));
+    readerPdfPageIndex = Math.max(0, Math.min(pageIndex, readerPdfDocument.numPages - 1));
+    readerPages = readerText ? paginateReaderText(readerText) : [];
+    await renderPdfReaderPage(readerPdfPageIndex);
+  }
+
+  function flattenEpubNavigation(items, depth = 0, entries = []) {
+    (items || []).forEach(item => {
+      if (item.href && (item.label || item.href)) {
+        entries.push({ href: item.href, label: normalizeImportedText(item.label || item.href), depth });
+      }
+      flattenEpubNavigation(item.subitems, depth + 1, entries);
+    });
+    return entries;
+  }
+
+  function applyEpubReaderSettings() {
+    const themes = readerEpubRendition?.themes;
+    if (!themes) return;
+    themes.fontSize(`${state.readerSettings.fontSize}px`);
+    themes.override("line-height", String(state.readerSettings.lineHeight));
+    const colors = state.readerSettings.theme === "dark"
+      ? { color: "#e4e0d6", "background-color": "#242522" }
+      : state.readerSettings.theme === "paper"
+        ? { color: "#282821", "background-color": "#f1eadb" }
+        : { color: "#282821", "background-color": "#fffefa" };
+    Object.entries(colors).forEach(([property, value]) => themes.override(property, value));
+  }
+
+  async function openEpubReader(documentRecord) {
+    if (!window.ePub || !window.JSZip) throw new Error("Не загрузились локальные библиотеки для EPUB.");
+    const sourceData = documentRecord.sourceData;
+    if (!(sourceData instanceof Uint8Array) || !sourceData.length) throw new Error("Для этой книги нет сохранённого EPUB-файла.");
+    const binary = sourceData.buffer.slice(sourceData.byteOffset, sourceData.byteOffset + sourceData.byteLength);
+    const renderToken = ++readerBinaryRenderToken;
+    readerEpubBook = window.ePub(binary, { openAs: "epub" });
+    await readerEpubBook.ready;
+    readerEpubNavigation = flattenEpubNavigation((await readerEpubBook.loaded.navigation).toc);
+    if (renderToken !== readerBinaryRenderToken) return;
+    const container = document.getElementById("reader-epub");
+    container.hidden = false;
+    readerEpubRendition = readerEpubBook.renderTo(container, {
+      width: "100%",
+      height: "100%",
+      flow: "paginated",
+      spread: "none",
+      allowScriptedContent: false,
+      allowPopups: false
+    });
+    readerDisplayMode = "binary";
+    readerBinaryFormat = "EPUB";
+    document.getElementById("reader-paper").dataset.renderMode = "epub";
+    applyEpubReaderSettings();
+    readerEpubRendition.on("relocated", location => {
+      if (renderToken !== readerBinaryRenderToken || !location?.start) return;
+      readerEpubLocation = location;
+      renderEpubReaderState();
+    });
+    const savedCfi = state.readerProgress[selectedBook.id]?.cfi;
+    await readerEpubRendition.display(typeof savedCfi === "string" ? savedCfi : undefined);
+    if (renderToken !== readerBinaryRenderToken) return;
+    try {
+      await readerEpubBook.locations.generate(1000);
+      if (readerEpubLocation) renderEpubReaderState();
+    } catch (error) {
+      console.warn("BOOKLY: не удалось построить дополнительные позиции EPUB.", error);
+    }
+  }
+
+  async function jumpToEpubPage(pageNumber) {
+    const location = readerEpubLocation;
+    if (!location?.start || !readerEpubRendition) return;
+    const sectionIndex = Number(location.start.index);
+    const currentPage = Number(location.start.displayed?.page) || 1;
+    const pageCount = Number(location.start.displayed?.total) || currentPage;
+    if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > pageCount) {
+      showToast(`Укажи страницу от 1 до ${pageCount}.`);
+      return;
+    }
+    if (pageNumber < currentPage) {
+      const section = readerEpubBook.spine.get(sectionIndex);
+      await readerEpubRendition.display(section.href);
+    }
+    const startPage = pageNumber < currentPage ? 1 : currentPage;
+    for (let page = startPage; page < pageNumber; page += 1) await readerEpubRendition.next();
+  }
+
   function saveReaderLocation(pageIndex) {
     const page = readerPages[pageIndex];
     if (!page || !selectedBook) return;
     flushReaderActivity();
     finishReaderPage();
     readerCurrentPageKey = "";
-    state.readerProgress[selectedBook.id] = createReaderProgress(pageIndex);
+    state.readerProgress[selectedBook.id] = {
+      ...(state.readerProgress[selectedBook.id] || {}),
+      ...createReaderProgress(pageIndex)
+    };
     saveState();
   }
 
   function goToReaderPage(pageIndex) {
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "PDF") {
+      renderPdfReaderPage(pageIndex).catch(showReaderRenderError);
+      return;
+    }
     if (!Number.isInteger(pageIndex) || pageIndex < 0 || pageIndex >= readerPages.length) return;
     stopSpeech();
     saveReaderLocation(pageIndex);
@@ -1916,11 +2327,15 @@
     return chapters.length ? chapters : [{ title: defaultTitle || "Полный текст", text: source }];
   }
 
-  function createReaderDocument(book, sourceFile, format, chapters) {
+  function createReaderDocument(book, sourceFile, format, chapters, sourceData, metadata = {}) {
     const sourceChapters = chapters
       .filter(chapter => chapter && typeof chapter.text === "string" && chapter.text.trim())
       .map(chapter => ({ title: String(chapter.title || "").trim() || "Без заголовка", text: normalizeImportedText(chapter.text) }));
-    if (!sourceChapters.length) throw new Error("В файле не найден читаемый текст.");
+    const sourceBytes = sourceData instanceof Uint8Array
+      ? new Uint8Array(sourceData)
+      : sourceData instanceof ArrayBuffer ? new Uint8Array(sourceData) : null;
+    const canReadBinaryOnlyBook = ["EPUB", "PDF"].includes(metadata.sourceFormat) && sourceBytes?.length > 0;
+    if (!sourceChapters.length && !canReadBinaryOnlyBook) throw new Error("В файле не найден читаемый текст.");
 
     let text = "";
     const indexedChapters = sourceChapters.map((chapter, index) => {
@@ -1929,7 +2344,7 @@
       if (index < sourceChapters.length - 1) text += "\n\n";
       return { title: chapter.title, startOffset, endOffset: text.length };
     });
-    if (!text.trim()) throw new Error("В файле не найден читаемый текст.");
+    if (!text.trim() && !canReadBinaryOnlyBook) throw new Error("В файле не найден читаемый текст.");
     const ownerId = readingStatsUserKey(activeAccount);
     return {
       key: `${ownerId}:${book.id}`,
@@ -1938,6 +2353,10 @@
       title: book.title,
       sourceFile,
       format,
+      sourceFormat: metadata.sourceFormat || "",
+      sourceData: sourceBytes,
+      pdfPageCount: metadata.pdfPageCount || 0,
+      pdfOutline: Array.isArray(metadata.pdfOutline) ? metadata.pdfOutline : [],
       importedAt: new Date().toISOString(),
       text,
       chapters: indexedChapters
@@ -1947,6 +2366,10 @@
   function validateReaderDocument(documentRecord, bookId) {
     if (!documentRecord) return null;
     const hasText = typeof documentRecord.text === "string";
+    const sourceData = documentRecord.sourceData instanceof Uint8Array
+      ? documentRecord.sourceData
+      : documentRecord.sourceData instanceof ArrayBuffer ? new Uint8Array(documentRecord.sourceData) : null;
+    const hasBinaryOnlyContent = ["EPUB", "PDF"].includes(documentRecord.sourceFormat) && sourceData?.length > 0;
     let expectedOffset = 0;
     const chaptersAreValid = hasText && Array.isArray(documentRecord.chapters) && documentRecord.chapters.every(chapter => {
       const valid = chapter &&
@@ -1958,7 +2381,7 @@
         chapter.endOffset <= documentRecord.text.length;
       if (valid) expectedOffset = chapter.endOffset;
       return valid;
-    });
+    }) && (documentRecord.chapters.length > 0 || hasBinaryOnlyContent);
     if (
       documentRecord.bookId !== bookId ||
       documentRecord.ownerId !== readingStatsUserKey(activeAccount) ||
@@ -1968,6 +2391,7 @@
     ) {
       throw new Error("Сохранённая книга повреждена или принадлежит другому аккаунту.");
     }
+    if (sourceData) documentRecord.sourceData = sourceData;
     return documentRecord;
   }
 
@@ -2154,7 +2578,6 @@
       const recognized = splitRecognizedTextChapters(extracted.text, title);
       chapters.push(...recognized);
     });
-    if (!chapters.length) throw new Error("EPUB: в порядке чтения не найден текст глав.");
     return chapters;
   }
 
@@ -2187,16 +2610,48 @@
         if (pageText) pageTexts.push(pageText);
       }
       const text = pageTexts.join("\n\n");
-      if (!text.trim()) throw new Error("В PDF не найден текстовый слой. Для сканов OCR не выполняется.");
-      return splitRecognizedTextChapters(text, "Полный текст");
+      let outline = [];
+      try {
+        outline = await getPdfOutline(pdfDocument);
+      } catch (error) {
+        console.warn("BOOKLY: не удалось прочитать содержание PDF.", error);
+      }
+      return {
+        chapters: text.trim() ? splitRecognizedTextChapters(text, "Полный текст") : [],
+        pageCount: pdfDocument.numPages,
+        outline
+      };
     } catch (error) {
       if (error?.name === "PasswordException") throw new Error("PDF защищён паролем; импорт защищённых файлов не поддерживается.");
-      if (error instanceof Error && /PDF не найден текстовый слой/.test(error.message)) throw error;
       throw new Error(`Не удалось извлечь текст PDF: ${error instanceof Error ? error.message : "неизвестная ошибка"}`);
     } finally {
       if (pdfDocument) await pdfDocument.destroy();
       else await loadingTask.destroy();
     }
+  }
+
+  async function getPdfOutline(pdfDocument) {
+    const outline = await pdfDocument.getOutline();
+    const entries = [];
+    async function addEntries(items, depth) {
+      for (const item of items || []) {
+        let destination = item.dest;
+        if (typeof destination === "string") destination = await pdfDocument.getDestination(destination);
+        let pageIndex = -1;
+        if (Array.isArray(destination) && destination[0]) {
+          pageIndex = Number.isInteger(destination[0])
+            ? destination[0]
+            : await pdfDocument.getPageIndex(destination[0]);
+        }
+        const title = normalizeImportedText(item.title || "");
+        if (title && pageIndex >= 0 && pageIndex < pdfDocument.numPages) {
+          entries.push({ title, pageIndex, depth });
+        }
+        await addEntries(item.items, depth + 1);
+      }
+    }
+    await addEntries(outline, 0);
+    return entries;
   }
 
   async function parseReaderUpload(file, book) {
@@ -2207,14 +2662,17 @@
     if (!["epub", "txt", "pdf"].includes(format)) throw new Error("Поддерживаются только файлы EPUB, TXT и PDF.");
     const bytes = new Uint8Array(await file.arrayBuffer());
     let chapters;
+    let metadata = { sourceFormat: format.toUpperCase() };
     if (format === "txt") {
       chapters = splitRecognizedTextChapters(decodeTextFile(bytes), "Полный текст");
     } else if (format === "epub") {
       chapters = parseEpubFile(bytes);
     } else {
-      chapters = await parsePdfFile(bytes);
+      const pdf = await parsePdfFile(bytes);
+      chapters = pdf.chapters;
+      metadata = { ...metadata, pdfPageCount: pdf.pageCount, pdfOutline: pdf.outline };
     }
-    return createReaderDocument(book, file.name, format.toUpperCase(), chapters);
+    return createReaderDocument(book, file.name, format.toUpperCase(), chapters, bytes, metadata);
   }
 
   function repaginateReaderAtOffset(offset) {
@@ -2231,7 +2689,16 @@
   }
 
   function scheduleReaderRepagination() {
-    if (!selectedBook || !readerText || document.getElementById("reader-screen").hidden) return;
+    if (!selectedBook || document.getElementById("reader-screen").hidden) return;
+    if (readerDisplayMode === "binary") {
+      if (readerBinaryFormat === "EPUB" && readerEpubRendition) {
+        Promise.resolve(readerEpubRendition.resize()).catch(showReaderRenderError);
+      } else if (readerBinaryFormat === "PDF" && readerPdfDocument) {
+        renderPdfReaderPage(readerPdfPageIndex).catch(showReaderRenderError);
+      }
+      return;
+    }
+    if (!readerText) return;
     const bookId = selectedBook.id;
     const offset = getReaderLocation(selectedBook.id).offset;
     if (readerLayoutTimer) clearTimeout(readerLayoutTimer);
@@ -2259,6 +2726,7 @@
     const publicSourceQuery = `${bookAliases.titles[0]} ${bookAliases.authors[0]}`.trim();
     document.getElementById("gutenberg-search-query").value = publicSourceQuery;
     stopReaderActivity();
+    disposeReaderBinary();
     const loadToken = ++readerLoadToken;
     selectedBook = book;
     state.selectedBookId = book.id;
@@ -2271,6 +2739,8 @@
     readerPages = [];
     readerChapters = [];
     readerDocument = null;
+    readerBinaryFormat = "";
+    readerDisplayMode = "text";
     const paper = document.getElementById("reader-paper");
     paper.dataset.theme = state.readerSettings.theme;
     paper.style.setProperty("--reader-font-size", `${state.readerSettings.fontSize}px`);
@@ -2343,27 +2813,60 @@
       readerDocument = documentRecord;
       readerText = documentRecord?.text || "";
       readerChapters = documentRecord?.chapters || [];
-      document.getElementById("reader-main").hidden = false;
       readerPages = readerText.trim() ? paginateReaderText(readerText) : [];
       const hasText = readerPages.length > 0;
-      document.getElementById("reader-unavailable").hidden = hasText;
-      document.getElementById("reader-main").hidden = !hasText;
-      document.querySelector(".reader-top-actions").hidden = !hasText;
+      const sourceFormat = documentRecord?.sourceFormat;
+      const hasBinaryBook = documentRecord?.sourceData instanceof Uint8Array &&
+        ["EPUB", "PDF"].includes(sourceFormat);
+      if (hasBinaryBook && sourceFormat === "EPUB" && (!window.ePub || !window.JSZip)) {
+        throw new Error("Не загрузились локальные библиотеки для отображения EPUB.");
+      }
+      if (hasBinaryBook && sourceFormat === "PDF" && !window.pdfjsLib?.getDocument) {
+        throw new Error("Не загрузился локальный PDF.js-ридер.");
+      }
+      const hasReadableBook = hasText || hasBinaryBook;
+      document.getElementById("reader-unavailable").hidden = hasReadableBook;
+      document.getElementById("reader-main").hidden = !hasReadableBook;
+      document.querySelector(".reader-top-actions").hidden = !hasReadableBook;
+      document.getElementById("reader-mode-listen").disabled = !hasText;
 
-      if (hasText) {
-        const location = getReaderLocation(book.id);
-        state.readerProgress[book.id] = createReaderProgress(location.pageIndex);
-        saveState();
-        renderReader();
+      if (hasReadableBook) {
+        if (hasBinaryBook) {
+          readerBinaryFormat = sourceFormat;
+          readerDisplayMode = "binary";
+          document.getElementById("reader-paper").dataset.renderMode = sourceFormat.toLowerCase();
+          if (sourceFormat === "PDF") await openPdfReader(documentRecord);
+          else await openEpubReader(documentRecord);
+          if (mode === "listen" && hasText) setReaderDisplayMode("text");
+        } else {
+          readerBinaryFormat = "";
+          readerDisplayMode = "text";
+          document.getElementById("reader-paper").dataset.renderMode = "text";
+          const location = getReaderLocation(book.id);
+          state.readerProgress[book.id] = createReaderProgress(location.pageIndex);
+          saveState();
+          renderReader();
+        }
+        if (mode === "listen" && hasText) {
+          document.getElementById("reader-audio").classList.remove("hidden");
+          document.getElementById("reader-mode-read").classList.remove("active");
+          document.getElementById("reader-mode-listen").classList.add("active");
+        } else {
+          document.getElementById("reader-audio").classList.add("hidden");
+          document.getElementById("reader-mode-read").classList.add("active");
+          document.getElementById("reader-mode-listen").classList.remove("active");
+        }
         startReaderActivity();
         if (document.fonts?.ready) {
           document.fonts.ready.then(() => {
-            if (!document.getElementById("reader-screen").hidden && selectedBook?.id === book.id) {
+            if (!document.getElementById("reader-screen").hidden && selectedBook?.id === book.id && readerDisplayMode === "text") {
               repaginateReaderAtOffset(getReaderLocation(book.id).offset);
             }
           });
         }
       } else {
+        document.getElementById("reader-paper").dataset.renderMode = "text";
+        document.getElementById("reader-mode-listen").disabled = true;
         document.getElementById("reader-unavailable-heading").textContent = "Полный текст недоступен";
         document.getElementById("reader-unavailable-message").textContent =
           "Для этой книги нет сохранённого полного текста. Загрузите EPUB, TXT или PDF, на который у вас есть права, либо проверьте общественно доступную версию.";
@@ -2381,6 +2884,9 @@
         error instanceof Error ? error.message : "Ошибка локального хранилища.";
       document.getElementById("reader-import-status").textContent =
         "Проверьте доступность хранилища браузера и попробуйте ещё раз.";
+      document.getElementById("reader-unavailable").hidden = false;
+      document.getElementById("reader-main").hidden = true;
+      document.querySelector(".reader-top-actions").hidden = true;
     }
   }
 
@@ -2541,7 +3047,14 @@
       ? parseEpubFile(bytes)
       : splitRecognizedTextChapters(decodeTextFile(bytes), "Полный текст");
     const languageLabel = languages.length ? ` · ${languages.join(", ").toLocaleUpperCase("en-US")}` : "";
-    return createReaderDocument(book, format.url, `PROJECT GUTENBERG · ${format.kind.toUpperCase()}${languageLabel}`, chapters);
+    return createReaderDocument(
+      book,
+      format.url,
+      `PROJECT GUTENBERG · ${format.kind.toUpperCase()}${languageLabel}`,
+      chapters,
+      bytes,
+      { sourceFormat: format.kind.toUpperCase() }
+    );
   }
 
   async function findPublicDomainReaderDocument(book, signal) {
@@ -2744,11 +3257,44 @@
     if (readerLayoutTimer) clearTimeout(readerLayoutTimer);
     stopReaderActivity();
     stopSpeech();
+    disposeReaderBinary();
     document.getElementById("reader-screen").hidden = true;
     document.getElementById("app-shell").hidden = false;
     document.querySelector(".mobile-nav").hidden = false;
     document.body.classList.remove("reader-open");
     navigate("book");
+  }
+
+  function disposeReaderBinary() {
+    readerBinaryRenderToken += 1;
+    if (readerPdfRenderTask) readerPdfRenderTask.cancel();
+    readerPdfRenderTask = null;
+    if (readerPdfDocument) {
+      Promise.resolve(readerPdfDocument.destroy()).catch(error => {
+        console.warn("BOOKLY: не удалось закрыть PDF-документ.", error);
+      });
+    }
+    if (readerEpubRendition) {
+      Promise.resolve(readerEpubRendition.destroy()).catch(error => {
+        console.warn("BOOKLY: не удалось закрыть EPUB-ридер.", error);
+      });
+    }
+    if (readerEpubBook) {
+      Promise.resolve(readerEpubBook.destroy()).catch(error => {
+        console.warn("BOOKLY: не удалось закрыть EPUB-книгу.", error);
+      });
+    }
+    readerPdfDocument = null;
+    readerEpubBook = null;
+    readerEpubRendition = null;
+    readerEpubLocation = null;
+    readerEpubNavigation = [];
+    readerPdfPageIndex = 0;
+    document.getElementById("reader-epub").replaceChildren();
+    document.getElementById("reader-pdf-canvas").width = 0;
+    document.getElementById("reader-pdf-canvas").height = 0;
+    document.getElementById("reader-epub").hidden = true;
+    document.getElementById("reader-pdf").hidden = true;
   }
 
   async function importReaderBook(file, bookId) {
@@ -2761,12 +3307,41 @@
 
   function moveReaderPage(direction) {
     if (!selectedBook) return;
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "PDF") {
+      renderPdfReaderPage(readerPdfPageIndex + direction).catch(showReaderRenderError);
+      return;
+    }
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "EPUB") {
+      const move = direction < 0 ? readerEpubRendition?.prev() : readerEpubRendition?.next();
+      if (move) move.catch(showReaderRenderError);
+      return;
+    }
     const location = getReaderLocation(selectedBook.id);
     goToReaderPage(location.pageIndex + direction);
   }
 
   function toggleReaderBookmark() {
-    if (!selectedBook || !readerPages.length) return;
+    if (!selectedBook || (!readerPages.length && readerDisplayMode !== "binary")) return;
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "PDF") {
+      const bookmarks = state.readerBookmarks[selectedBook.id] ||= [];
+      const existing = bookmarks.findIndex(mark => mark && mark.pageIndex === readerPdfPageIndex);
+      if (existing >= 0) bookmarks.splice(existing, 1);
+      else bookmarks.push({ pageIndex: readerPdfPageIndex });
+      saveState();
+      renderPdfReaderPage(readerPdfPageIndex).catch(showReaderRenderError);
+      return;
+    }
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "EPUB") {
+      const cfi = readerEpubLocation?.start?.cfi;
+      if (!cfi) return;
+      const bookmarks = state.readerBookmarks[selectedBook.id] ||= [];
+      const existing = bookmarks.findIndex(mark => mark && mark.cfi === cfi);
+      if (existing >= 0) bookmarks.splice(existing, 1);
+      else bookmarks.push({ cfi, pageNumber: readerEpubLocation.start.displayed?.page || 1 });
+      saveState();
+      renderEpubReaderState();
+      return;
+    }
     const location = getReaderLocation(selectedBook.id);
     const page = readerPages[location.pageIndex];
     state.readerBookmarks[selectedBook.id] ||= [];
@@ -3857,6 +4432,18 @@
   document.getElementById("reader-page-jump").addEventListener("submit", event => {
     event.preventDefault();
     const pageNumber = Number(document.getElementById("reader-page-input").value);
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "PDF") {
+      if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > readerPdfDocument.numPages) {
+        showToast(`Укажи страницу от 1 до ${readerPdfDocument.numPages}.`);
+        return;
+      }
+      renderPdfReaderPage(pageNumber - 1).catch(showReaderRenderError);
+      return;
+    }
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "EPUB") {
+      jumpToEpubPage(pageNumber).catch(showReaderRenderError);
+      return;
+    }
     if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > readerPages.length) {
       showToast(`Укажи страницу от 1 до ${readerPages.length}.`);
       return;
@@ -3864,19 +4451,12 @@
     goToReaderPage(pageNumber - 1);
   });
   document.getElementById("reader-mode-read").addEventListener("click", () => {
-    stopSpeech();
-    document.getElementById("reader-toc").hidden = true;
-    document.getElementById("reader-settings").hidden = true;
-    document.getElementById("reader-audio").classList.add("hidden");
-    document.getElementById("reader-mode-read").classList.add("active");
-    document.getElementById("reader-mode-listen").classList.remove("active");
+    setReaderDisplayMode("binary");
   });
   document.getElementById("reader-mode-listen").addEventListener("click", () => {
     document.getElementById("reader-toc").hidden = true;
     document.getElementById("reader-settings").hidden = true;
-    document.getElementById("reader-audio").classList.remove("hidden");
-    document.getElementById("reader-mode-read").classList.remove("active");
-    document.getElementById("reader-mode-listen").classList.add("active");
+    setReaderDisplayMode("text");
     populateSpeechVoices();
   });
   document.getElementById("reader-toc-toggle").addEventListener("click", () => {
@@ -3897,12 +4477,14 @@
     document.getElementById("reader-font-label").textContent = `${state.readerSettings.fontSize} px`;
     document.getElementById("reader-paper").style.setProperty("--reader-font-size", `${state.readerSettings.fontSize}px`);
     saveState();
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "EPUB") applyEpubReaderSettings();
     scheduleReaderRepagination();
   });
   document.getElementById("reader-line-height").addEventListener("change", event => {
     state.readerSettings.lineHeight = Number(event.target.value);
     document.getElementById("reader-paper").style.setProperty("--reader-line-height", state.readerSettings.lineHeight);
     saveState();
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "EPUB") applyEpubReaderSettings();
     scheduleReaderRepagination();
   });
   document.querySelectorAll("[data-reader-theme]").forEach(button => button.addEventListener("click", () => {
@@ -3910,6 +4492,7 @@
     document.getElementById("reader-paper").dataset.theme = state.readerSettings.theme;
     document.querySelectorAll("[data-reader-theme]").forEach(choice => choice.classList.toggle("active", choice === button));
     saveState();
+    if (readerDisplayMode === "binary" && readerBinaryFormat === "EPUB") applyEpubReaderSettings();
   }));
   document.getElementById("audio-toggle").addEventListener("click", toggleSpeech);
   document.getElementById("audio-stop").addEventListener("click", () => {
