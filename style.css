@@ -829,9 +829,11 @@ body.reader-open { overflow: hidden; }
   .reader-book-heading { text-align: left; }
   .reader-book-heading > span { font-size: 7px; }
   .reader-book-heading > strong { max-width: 37vw; font-size: 13px; }
-  .reader-top-actions { gap: 6px; }
+  .reader-top-actions { gap: 4px; }
   .reader-mode-switch button { padding: 7px 6px; font-size: 7px; }
   .reader-tool-button { display: none; }
+  .reader-tool-button#reader-toc-toggle { display: grid; width: 25px; height: 25px; place-items: center; padding: 0; border: 1px solid #e2dfd7; border-radius: 5px; font-size: 0; }
+  .reader-tool-button#reader-toc-toggle::before { content: "≡"; color: #62635d; font: 16px/1 var(--sans); }
   .reader-tool-button:last-child { display: block; }
   .reader-main { padding: 16px 12px 20px; }
   .reader-status { font-size: 8px; }

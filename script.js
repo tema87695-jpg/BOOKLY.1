@@ -492,8 +492,14 @@
     const pagesRead = Array.isArray(saved.pagesRead) ? saved.pagesRead.filter(item =>
       item && getBook(item.bookId) && Number.isInteger(item.pageNumber) &&
       item.pageNumber >= 1 && isDateKey(item.readAt)
-    ).map(item => ({ bookId: item.bookId, pageNumber: item.pageNumber, readAt: item.readAt })).filter((item, index, list) =>
-      list.findIndex(entry => entry.bookId === item.bookId && entry.pageNumber === item.pageNumber) === index
+    ).map(item => ({
+      bookId: item.bookId,
+      pageNumber: item.pageNumber,
+      ...(Number.isInteger(item.sectionIndex) && item.sectionIndex >= 0 ? { sectionIndex: item.sectionIndex } : {}),
+      readAt: item.readAt
+    })).filter((item, index, list) =>
+      list.findIndex(entry => entry.bookId === item.bookId && entry.pageNumber === item.pageNumber &&
+        (entry.sectionIndex ?? null) === (item.sectionIndex ?? null)) === index
     ) : [];
     const readingSecondsByDay = {};
     if (saved.readingSecondsByDay && typeof saved.readingSecondsByDay === "object" && !Array.isArray(saved.readingSecondsByDay)) {
@@ -1711,11 +1717,21 @@
 
   function finishReaderPage() {
     if (readerCurrentPageKey && readerPageActiveMs >= 5000) {
-      const [bookId, pageValue] = readerCurrentPageKey.split(":");
+      const [bookId, pageValue, sectionValue] = readerCurrentPageKey.split(":");
       const pageNumber = Number(pageValue);
-      const alreadyRecorded = readingStats.pagesRead.some(page => page.bookId === bookId && page.pageNumber === pageNumber);
+      const sectionIndex = sectionValue === undefined ? undefined : Number(sectionValue);
+      const alreadyRecorded = readingStats.pagesRead.some(page =>
+        page.bookId === bookId &&
+        page.pageNumber === pageNumber &&
+        (page.sectionIndex ?? null) === (Number.isInteger(sectionIndex) ? sectionIndex : null)
+      );
       if (!alreadyRecorded) {
-        readingStats.pagesRead.push({ bookId, pageNumber, readAt: localDateKey(new Date()) });
+        readingStats.pagesRead.push({
+          bookId,
+          pageNumber,
+          ...(Number.isInteger(sectionIndex) ? { sectionIndex } : {}),
+          readAt: localDateKey(new Date())
+        });
         saveReadingStats();
         renderReadingStatistics();
       }
@@ -1733,7 +1749,12 @@
         : readerDisplayMode === "binary" && readerBinaryFormat === "EPUB"
           ? getEpubActivityPageNumber()
           : getReaderPageNumber(getReaderLocation(selectedBook.id).pageIndex);
-      readerCurrentPageKey = `${selectedBook.id}:${pageNumber}`;
+      const sectionIndex = readerDisplayMode === "binary" && readerBinaryFormat === "EPUB"
+        ? Number(readerEpubLocation?.start?.index) || 0
+        : null;
+      readerCurrentPageKey = sectionIndex === null
+        ? `${selectedBook.id}:${pageNumber}`
+        : `${selectedBook.id}:${pageNumber}:${sectionIndex}`;
       readerPageActiveMs = 0;
     }
     readerClockRunning = true;
@@ -1894,9 +1915,7 @@
   function getEpubActivityPageNumber() {
     const location = readerEpubLocation?.start;
     if (!location) return 1;
-    if (Number.isInteger(location.location)) return location.location + 1;
-    const displayed = location.displayed || {};
-    return Math.max(1, (Number(location.index) || 0) * 10000 + (Number(displayed.page) || 1));
+    return Math.max(1, Number(location.displayed?.page) || 1);
   }
 
   function setReaderPageElements(pageNumber, pageCount, chapterLabel, percent) {
@@ -1953,7 +1972,7 @@
     document.getElementById("reader-toc-toggle").disabled = !readerEpubNavigation.length;
     renderBinaryReaderNavigation();
     const pageNumberForActivity = getEpubActivityPageNumber();
-    updateReaderActivityPage(pageNumberForActivity);
+    updateReaderActivityPage(pageNumberForActivity, Number(start.index) || 0);
     if (selectedBook && cfi) {
       state.readerProgress[selectedBook.id] = {
         ...(state.readerProgress[selectedBook.id] || {}),
@@ -1968,9 +1987,11 @@
     }
   }
 
-  function updateReaderActivityPage(pageNumber) {
+  function updateReaderActivityPage(pageNumber, sectionIndex = null) {
     if (!readerClockRunning || !selectedBook) return;
-    const pageKey = `${selectedBook.id}:${pageNumber}`;
+    const pageKey = sectionIndex === null
+      ? `${selectedBook.id}:${pageNumber}`
+      : `${selectedBook.id}:${pageNumber}:${sectionIndex}`;
     if (readerCurrentPageKey === pageKey) return;
     flushReaderActivity();
     finishReaderPage();
@@ -2119,14 +2140,20 @@
     }
   }
 
-  async function openPdfReader(documentRecord) {
+  async function openPdfReader(documentRecord, loadToken) {
     const pdfjs = window.pdfjsLib;
     if (!pdfjs?.getDocument) throw new Error("Не загрузился локальный PDF.js-ридер.");
     const sourceData = documentRecord.sourceData;
     if (!(sourceData instanceof Uint8Array) || !sourceData.length) throw new Error("Для этой книги нет сохранённого PDF-файла.");
+    const renderToken = ++readerBinaryRenderToken;
     pdfjs.GlobalWorkerOptions.workerSrc = new URL("vendor/pdfjs/pdf.worker.min.js", document.baseURI).href;
     const loadingTask = pdfjs.getDocument({ data: new Uint8Array(sourceData), isEvalSupported: false });
-    readerPdfDocument = await loadingTask.promise;
+    const pdfDocument = await loadingTask.promise;
+    if (renderToken !== readerBinaryRenderToken || loadToken !== readerLoadToken) {
+      await pdfDocument.destroy();
+      return;
+    }
+    readerPdfDocument = pdfDocument;
     readerDisplayMode = "binary";
     readerBinaryFormat = "PDF";
     document.getElementById("reader-pdf").hidden = false;
@@ -2135,7 +2162,7 @@
     const savedPercent = readerText.length ? getReaderLocation(selectedBook.id).offset / readerText.length : 0;
     const pageIndex = Number.isInteger(saved?.pageIndex)
       ? saved.pageIndex
-      : Math.round(savedPercent * Math.max(0, readerPdfDocument.numPages - 1));
+      : Math.round(savedPercent * Math.max(0, pdfDocument.numPages - 1));
     readerPdfPageIndex = Math.max(0, Math.min(pageIndex, readerPdfDocument.numPages - 1));
     readerPages = readerText ? paginateReaderText(readerText) : [];
     await renderPdfReaderPage(readerPdfPageIndex);
@@ -2164,19 +2191,24 @@
     Object.entries(colors).forEach(([property, value]) => themes.override(property, value));
   }
 
-  async function openEpubReader(documentRecord) {
+  async function openEpubReader(documentRecord, loadToken) {
     if (!window.ePub || !window.JSZip) throw new Error("Не загрузились локальные библиотеки для EPUB.");
     const sourceData = documentRecord.sourceData;
     if (!(sourceData instanceof Uint8Array) || !sourceData.length) throw new Error("Для этой книги нет сохранённого EPUB-файла.");
     const binary = sourceData.buffer.slice(sourceData.byteOffset, sourceData.byteOffset + sourceData.byteLength);
     const renderToken = ++readerBinaryRenderToken;
-    readerEpubBook = window.ePub(binary);
-    await readerEpubBook.ready;
-    readerEpubNavigation = flattenEpubNavigation((await readerEpubBook.loaded.navigation).toc);
-    if (renderToken !== readerBinaryRenderToken) return;
+    const book = window.ePub(binary);
+    readerEpubBook = book;
+    await book.ready;
+    const navigation = flattenEpubNavigation((await book.loaded.navigation).toc);
+    if (renderToken !== readerBinaryRenderToken || loadToken !== readerLoadToken) {
+      await book.destroy();
+      return;
+    }
+    readerEpubNavigation = navigation;
     const container = document.getElementById("reader-epub");
     container.hidden = false;
-    readerEpubRendition = readerEpubBook.renderTo(container, {
+    const rendition = book.renderTo(container, {
       width: "100%",
       height: "100%",
       flow: "paginated",
@@ -2184,18 +2216,22 @@
       allowScriptedContent: false,
       allowPopups: false
     });
+    readerEpubRendition = rendition;
     readerDisplayMode = "binary";
     readerBinaryFormat = "EPUB";
     document.getElementById("reader-paper").dataset.renderMode = "epub";
     applyEpubReaderSettings();
-    readerEpubRendition.on("relocated", location => {
+    rendition.on("relocated", location => {
       if (renderToken !== readerBinaryRenderToken || !location?.start) return;
       readerEpubLocation = location;
       renderEpubReaderState();
     });
     const savedCfi = state.readerProgress[selectedBook.id]?.cfi;
-    await readerEpubRendition.display(typeof savedCfi === "string" ? savedCfi : undefined);
-    if (renderToken !== readerBinaryRenderToken) return;
+    await rendition.display(typeof savedCfi === "string" ? savedCfi : undefined);
+    if (renderToken !== readerBinaryRenderToken || loadToken !== readerLoadToken) {
+      rendition.destroy();
+      await book.destroy();
+    }
   }
 
   async function jumpToEpubPage(pageNumber) {
@@ -2836,8 +2872,9 @@
           readerBinaryFormat = sourceFormat;
           readerDisplayMode = "binary";
           document.getElementById("reader-paper").dataset.renderMode = sourceFormat.toLowerCase();
-          if (sourceFormat === "PDF") await openPdfReader(documentRecord);
-          else await openEpubReader(documentRecord);
+          if (sourceFormat === "PDF") await openPdfReader(documentRecord, loadToken);
+          else await openEpubReader(documentRecord, loadToken);
+          if (loadToken !== readerLoadToken) return;
           if (mode === "listen" && hasText) setReaderDisplayMode("text");
         } else {
           readerBinaryFormat = "";
@@ -2880,6 +2917,9 @@
     } catch (error) {
       if (loadToken !== readerLoadToken) return;
       console.error("BOOKLY: не удалось открыть локальную книгу.", error);
+      disposeReaderBinary();
+      readerBinaryFormat = "";
+      readerDisplayMode = "text";
       document.getElementById("reader-unavailable-heading").textContent = "Не удалось открыть книгу";
       document.getElementById("reader-unavailable-message").textContent =
         error instanceof Error ? error.message : "Ошибка локального хранилища.";
